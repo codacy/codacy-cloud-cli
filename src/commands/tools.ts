@@ -23,6 +23,12 @@ import {
   executeImport,
   ImportFailure,
 } from "../utils/import-config";
+import {
+  IgnoreRulesOutcome,
+  planIgnoreRules,
+  printIgnoreRulesOutcome,
+  sendIgnoreRules,
+} from "../utils/import-ignore-rules";
 import { confirmAction } from "../utils/prompt";
 
 function configFileStatus(tool: AnalysisTool): string {
@@ -128,6 +134,8 @@ export function registerToolsCommand(program: Command) {
     .option("--import [path]", "import tool configuration from a file (default: .codacy/codacy.config.json)")
     .option("-y, --skip-approval", "skip confirmation prompt during import")
     .option("--force", "unlink all coding standards before importing")
+    // Long-only, as on `image`: a dry run should never be one mistyped letter away.
+    .option("--dry-run", "with --import: show what would change, change nothing")
     .addOption(repositoryTokenOption())
     .addHelpText(
       "after",
@@ -139,6 +147,7 @@ Examples:
   $ codacy-cloud-cli tools gh my-org my-repo --import
   $ codacy-cloud-cli tools gh my-org my-repo --import ./custom-config.json
   $ codacy-cloud-cli tools gh my-org my-repo --import -y
+  $ codacy-cloud-cli tools gh my-org my-repo --import --dry-run
   $ codacy-cloud-cli tools gh my-org my-repo --import --force -y`,
     )
     .action(async function (
@@ -156,6 +165,10 @@ Examples:
           [],
         );
         const opts = this.opts();
+
+        if (opts.dryRun && opts.import === undefined) {
+          throw new Error("--dry-run only applies to --import.");
+        }
 
         // ── Mode: import ────────────────────────────────────────────────
         if (opts.import !== undefined) {
@@ -205,6 +218,42 @@ Examples:
             canUnlinkStandards: auth.kind === "account-token",
           });
 
+          // Ignore rules from `exclude`, checked with the API's dry run so the
+          // preview shows what Codacy would refuse before anything is written.
+          const ignorePlan = planIgnoreRules(config, allTools);
+          const rulesReason = `Imported from ${path.basename(resolvedPath)}`;
+          const printRules = (outcome: IgnoreRulesOutcome, dryRun: boolean) =>
+            printIgnoreRulesOutcome(ignorePlan.skipped, outcome, {
+              dryRun,
+              repository,
+              configPath,
+              plannedCount: ignorePlan.planned.length,
+            });
+          let rulesPreview: IgnoreRulesOutcome | undefined;
+          if (ignorePlan.planned.length > 0 || ignorePlan.skipped.length > 0) {
+            const rulesSpinner = ora("Checking ignore rules...").start();
+            rulesPreview = await sendIgnoreRules(
+              provider,
+              organization,
+              repository,
+              ignorePlan.planned,
+              rulesReason,
+              { dryRun: true, spinner: rulesSpinner },
+            );
+            rulesSpinner.stop();
+            printRules(rulesPreview, true);
+            if (rulesPreview.errors.length > 0) {
+              console.log(ansis.yellow("⚠ Could not check every ignore rule with Codacy:"));
+              printImportErrors(rulesPreview.errors);
+            }
+          }
+
+          if (opts.dryRun) {
+            console.log();
+            console.log(ansis.dim("Dry run, nothing was changed."));
+            return;
+          }
+
           // Confirm
           if (!opts.skipApproval) {
             const confirmed = await confirmAction(
@@ -246,17 +295,36 @@ Examples:
             );
           }
 
-          if (result.failed.length === 0) {
+          // After a 409 in the preview there is nothing to send.
+          let rulesErrors: ImportFailure[] = [];
+          if (ignorePlan.planned.length > 0 && !rulesPreview?.configurationFile) {
+            const rulesSpinner = ora("Adding ignore rules...").start();
+            const rulesOutcome = await sendIgnoreRules(
+              provider,
+              organization,
+              repository,
+              ignorePlan.planned,
+              rulesReason,
+              { dryRun: false, spinner: rulesSpinner },
+            );
+            rulesSpinner.stop();
+            printRules(rulesOutcome, false);
+            rulesErrors = rulesOutcome.errors;
+            console.log();
+          }
+
+          const failures = [...result.failed, ...rulesErrors];
+          if (failures.length === 0) {
             console.log(
               `${ansis.green("✓")} Configuration imported successfully.`,
             );
           } else {
             console.log(
               ansis.yellow(
-                `Import completed with ${result.failed.length} error(s):`,
+                `Import completed with ${failures.length} error(s):`,
               ),
             );
-            printImportErrors(result.failed);
+            printImportErrors(failures);
             if (result.succeeded.length > 0) {
               console.log(
                 ansis.green(

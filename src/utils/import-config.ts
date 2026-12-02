@@ -59,6 +59,9 @@ function extractErrorDetails(err: unknown): Pick<ImportFailure, "error" | "statu
   return { error: err.message, status: err.status, details: apiErrorDetails(err.body) };
 }
 
+const isOptionalStringArray = (value: unknown): boolean =>
+  value === undefined || (Array.isArray(value) && value.every((v) => typeof v === "string"));
+
 export function readConfigFile(filePath: string): CodacyConfig {
   if (!fs.existsSync(filePath)) {
     throw new Error(`Configuration file not found: ${filePath}`);
@@ -68,6 +71,9 @@ export function readConfigFile(filePath: string): CodacyConfig {
     const config = JSON.parse(raw) as CodacyConfig;
     if (!config.version || !Array.isArray(config.tools)) {
       throw new Error("Invalid configuration file: missing 'version' or 'tools' fields.");
+    }
+    if (!isOptionalStringArray(config.exclude)) {
+      throw new Error("Invalid configuration file: exclude must be an array of strings.");
     }
     for (let i = 0; i < config.tools.length; i++) {
       const tool = config.tools[i];
@@ -79,6 +85,9 @@ export function readConfigFile(filePath: string): CodacyConfig {
       }
       if (!Array.isArray(tool.patterns)) {
         tool.patterns = [];
+      }
+      if (!isOptionalStringArray(tool.exclude)) {
+        throw new Error(`Invalid configuration file: tools[${i}].exclude must be an array of strings.`);
       }
     }
     return config;
@@ -348,7 +357,7 @@ export function printImportPreview(
   }
 }
 
-function chunk<T>(arr: T[], size: number): T[][] {
+export function chunk<T>(arr: T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < arr.length; i += size) {
     chunks.push(arr.slice(i, i + size));

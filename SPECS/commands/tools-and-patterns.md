@@ -34,6 +34,44 @@ Each group is a columnar table with columns:
 | Via Standard | Coding standard name(s), or `Overwritten by file` if config file is used, or `—` |
 | Notes | `Client-side tool` if applicable, otherwise `—` |
 
+## Import (`--import [path]`)
+
+Applies a `codacy.config.json` (default `.codacy/codacy.config.json`) to the repository: its tools and patterns, and,
+since OD-1268, its `exclude` patterns as ignore rules. `-y` skips the confirmation, `--force` unlinks coding standards
+first, and `--dry-run` prints the whole preview (tools and ignore rules) and exits without asking or writing. `--dry-run`
+is refused without `--import`.
+
+### `exclude` becomes ignore rules
+
+Code in `src/utils/import-ignore-rules.ts`.
+
+- The global `exclude` becomes rules for every tool. A tool's `exclude` becomes rules for that tool. The same pattern on
+  several tools becomes one rule with all of them, because the API refuses a second rule with the same path and type
+  whatever its tools. A tool pattern that is also global stays global only.
+- A literal path with a `/` (no unescaped glob character, no leading `!`, `#` or `/`, no empty, `.` or `..` segment) is
+  sent as a `file` rule with its backslash escapes removed, so `pages/\[id\].tsx` becomes `pages/[id].tsx`, the way
+  stored single-file rules look. Everything else is sent as a `glob`, as written. A literal without `/`, like
+  `README.md`, stays a `glob`, because the Analysis CLI matches it in every folder.
+- Rules go 100 per request, global rules first, in file order, with reason "Imported from <config file name>" and
+  source `user`.
+- The CLI skips two kinds of pattern itself. Patterns of a tool that isn't on Codacy, and patterns with a leading `/`,
+  which the API would strip (so `/vendor/**` would ignore the root `vendor` folder in the cloud) while the Analysis CLI
+  matches nothing for them.
+- Everything else is judged by the API. The preview sends every batch with `dryRun=true` and prints how many rules
+  would be added, how many are already on Codacy, and a table of every pattern that won't be imported with its reason.
+  The import prints the same after the real request.
+- A dry run checks each batch against the stored rules only, so with more than 100 patterns a limit can show up one
+  batch late.
+- A 409 means the repository has a Codacy configuration file, which decides the ignores. The rules step stops with one
+  yellow line and the tools are still imported.
+- A batch that fails otherwise counts as an import error, and the next batch is still sent.
+- The import only adds. It never deletes a cloud rule the config doesn't list, and never changes the tools of an
+  existing rule (that comes back as already on Codacy).
+- A config without `exclude` makes no ignore rules call and prints nothing about them.
+
+API: [`addRepositoryIgnoreRules`](https://api.codacy.com/api/api-docs#addrepositoryignorerules), with `dryRun` for the
+preview.
+
 ## Tests
 
 File: `src/commands/tools.test.ts` — 6 tests.

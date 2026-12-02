@@ -78,6 +78,7 @@ else it is rejected as if no token had been sent.
 | `listRepositoryCommits` | GET | `repository`, `repository --reanalyze*` |
 | `configureTool` | PATCH | `tool`, `pattern`, `tools --import` |
 | `updateRepositoryToolPatterns` | PATCH | `patterns`, `tools --import` |
+| `addRepositoryIgnoreRules` | POST | `tools --import` |
 | `reanalyzeCommitById` | POST | `repository --reanalyze*` |
 | `getRepositoryLanguages` | GET | — |
 | `getRepository` | GET | — |

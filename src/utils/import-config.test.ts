@@ -124,6 +124,17 @@ describe("readConfigFile", () => {
     expect(result.tools[0].patterns).toEqual([]);
     fs.unlinkSync(tmpPath);
   });
+
+  it.each([
+    [{ version: 1, exclude: "dist/**", tools: [] }, "exclude must be an array of strings"],
+    [{ version: 1, exclude: [1], tools: [] }, "exclude must be an array of strings"],
+    [{ version: 1, tools: [{ toolId: "eslint", exclude: "dist/**" }] }, "tools[0].exclude must be an array of strings"],
+  ])("should refuse an exclude that isn't an array of strings (%j)", (content, message) => {
+    const tmpPath = "/tmp/test-bad-exclude.json";
+    fs.writeFileSync(tmpPath, JSON.stringify(content));
+    expect(() => readConfigFile(tmpPath)).toThrow(message);
+    fs.unlinkSync(tmpPath);
+  });
 });
 
 // ─── resolveToolId ────────────────────────────────────────────────────
