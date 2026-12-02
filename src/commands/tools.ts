@@ -1,5 +1,5 @@
 import * as path from "path";
-import { Command } from "commander";
+import { Command, InvalidArgumentError } from "commander";
 import ora from "ora";
 import ansis from "ansis";
 import pluralize from "pluralize";
@@ -14,6 +14,7 @@ import { resolveRepoArgs } from "../utils/resolve-repo-args";
 import { createTable, getOutputFormat, pickDeep, printJson } from "../utils/output";
 import { AnalysisService } from "../api/client/services/AnalysisService";
 import { AnalysisTool } from "../api/client/models/AnalysisTool";
+import { NewIgnoreRuleSource } from "../api/client/models/NewIgnoreRuleSource";
 import {
   readConfigFile,
   fetchAllTools,
@@ -30,6 +31,15 @@ import {
   sendIgnoreRules,
 } from "../utils/import-ignore-rules";
 import { confirmAction } from "../utils/prompt";
+
+const IGNORE_RULE_SOURCES: NewIgnoreRuleSource[] = ["user", "autoconfig"];
+
+function parseIgnoreRuleSource(value: string): NewIgnoreRuleSource {
+  if (!IGNORE_RULE_SOURCES.includes(value as NewIgnoreRuleSource)) {
+    throw new InvalidArgumentError(`Use ${IGNORE_RULE_SOURCES.join(" or ")}.`);
+  }
+  return value as NewIgnoreRuleSource;
+}
 
 function configFileStatus(tool: AnalysisTool): string {
   if (tool.settings.usesConfigurationFile) return "Applied";
@@ -135,6 +145,11 @@ export function registerToolsCommand(program: Command) {
     .option("-y, --skip-approval", "skip confirmation prompt during import")
     .option("--force", "unlink all coding standards before importing")
     .option("--dry-run", "with --import: show what would change, change nothing")
+    .option(
+      "--source <source>",
+      "with --import: record the ignore rules as added by user or autoconfig (default: user)",
+      parseIgnoreRuleSource,
+    )
     .addOption(repositoryTokenOption())
     .addHelpText(
       "after",
@@ -147,6 +162,7 @@ Examples:
   $ codacy-cloud-cli tools gh my-org my-repo --import ./custom-config.json
   $ codacy-cloud-cli tools gh my-org my-repo --import -y
   $ codacy-cloud-cli tools gh my-org my-repo --import --dry-run
+  $ codacy-cloud-cli tools gh my-org my-repo --import .codacy/auto.config.json --source autoconfig -y
   $ codacy-cloud-cli tools gh my-org my-repo --import --force -y`,
     )
     .action(async function (
@@ -157,8 +173,8 @@ Examples:
     ) {
       try {
         const opts = this.opts();
-        if (opts.dryRun && opts.import === undefined) {
-          throw new Error("--dry-run only applies to --import.");
+        if (opts.import === undefined && (opts.dryRun || opts.source)) {
+          throw new Error(`${opts.dryRun ? "--dry-run" : "--source"} only applies to --import.`);
         }
         const auth = resolveAuth(this);
         const { provider, organization, repository } = resolveRepoArgs(
@@ -217,23 +233,29 @@ Examples:
           });
 
           const ignorePlan = planIgnoreRules(config, allTools);
-          const rulesReason = `Imported from ${path.basename(resolvedPath)}`;
+          const source: NewIgnoreRuleSource = opts.source ?? "user";
+          const rulesOrigin = {
+            source,
+            reason:
+              source === "autoconfig"
+                ? "Auto-configuration"
+                : `Imported from ${path.basename(resolvedPath)}`,
+          };
           const printRules = (outcome: IgnoreRulesOutcome, dryRun: boolean) =>
-            printIgnoreRulesOutcome(ignorePlan.skipped, outcome, {
-              dryRun,
-              repository,
-              configPath,
-              plannedCount: ignorePlan.planned.length,
-            });
+            printIgnoreRulesOutcome(ignorePlan, outcome, { dryRun, repository, configPath });
           let rulesPreview: IgnoreRulesOutcome | undefined;
-          if (ignorePlan.planned.length > 0 || ignorePlan.skipped.length > 0) {
+          if (
+            ignorePlan.planned.length > 0 ||
+            ignorePlan.skipped.length > 0 ||
+            ignorePlan.coveredByDefaults.length > 0
+          ) {
             const rulesSpinner = ora("Checking ignore rules...").start();
             rulesPreview = await sendIgnoreRules(
               provider,
               organization,
               repository,
               ignorePlan.planned,
-              rulesReason,
+              rulesOrigin,
               { dryRun: true, spinner: rulesSpinner },
             );
             rulesSpinner.stop();
@@ -299,7 +321,7 @@ Examples:
               organization,
               repository,
               ignorePlan.planned,
-              rulesReason,
+              rulesOrigin,
               { dryRun: false, spinner: rulesSpinner },
             );
             rulesSpinner.stop();

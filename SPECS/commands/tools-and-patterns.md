@@ -38,8 +38,8 @@ Each group is a columnar table with columns:
 
 Applies a `codacy.config.json` (default `.codacy/codacy.config.json`) to the repository: its tools and patterns, and,
 since OD-1268, its `exclude` patterns as ignore rules. `-y` skips the confirmation, `--force` unlinks coding standards
-first, and `--dry-run` prints the whole preview (tools and ignore rules) and exits without asking or writing. `--dry-run`
-is refused without `--import`.
+first, and `--dry-run` prints the whole preview (tools and ignore rules) and exits without asking or writing, and
+`--source <user|autoconfig>` says who the ignore rules are recorded as added by. Both are refused without `--import`.
 
 ### `exclude` becomes ignore rules
 
@@ -52,8 +52,16 @@ Code in `src/utils/import-ignore-rules.ts`.
   sent as a `file` rule with its backslash escapes removed, so `pages/\[id\].tsx` becomes `pages/[id].tsx`, the way
   stored single-file rules look. Everything else is sent as a `glob`, as written. A literal without `/`, like
   `README.md`, stays a `glob`, because the Analysis CLI matches it in every folder.
-- Rules go 100 per request, global rules first, in file order, with reason "Imported from <config file name>" and
-  source `user`.
+- Rules go 100 per request, global rules first, in file order. By default they are recorded with source `user` and
+  reason "Imported from <config file name>". With `--source autoconfig` they get source `autoconfig` and reason
+  "Auto-configuration". The auto-configuration skill passes it wherever it runs, and the source says who picked the
+  paths, not where the command ran.
+- Patterns that Codacy's default ignores already cover aren't sent, because defaults aren't stored and the API would
+  add them as duplicates. `init --auto` writes the defaults into `exclude` as ordinary globs (`node_modules/**`,
+  `**/dist/**`, `*.min.js`, escaped literal paths), so the check is on what a pattern matches, not on its text. A
+  pattern is covered when a literal folder segment ends with a default folder name, or its basename (`*S` or a literal
+  `S`) ends with a default file ending. The lists mirror foundation's `CodacyDefaultIgnores`. They're counted in one
+  dim line, "N already ignored by Codacy's defaults".
 - The CLI skips two kinds of pattern itself. Patterns of a tool that isn't on Codacy, and patterns with a leading `/`,
   which the API would strip (so `/vendor/**` would ignore the root `vendor` folder in the cloud) while the Analysis CLI
   matches nothing for them.
