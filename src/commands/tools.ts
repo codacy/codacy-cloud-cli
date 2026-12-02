@@ -134,7 +134,6 @@ export function registerToolsCommand(program: Command) {
     .option("--import [path]", "import tool configuration from a file (default: .codacy/codacy.config.json)")
     .option("-y, --skip-approval", "skip confirmation prompt during import")
     .option("--force", "unlink all coding standards before importing")
-    // Long-only, as on `image`: a dry run should never be one mistyped letter away.
     .option("--dry-run", "with --import: show what would change, change nothing")
     .addOption(repositoryTokenOption())
     .addHelpText(
@@ -157,6 +156,10 @@ Examples:
       repositoryArg?: string,
     ) {
       try {
+        const opts = this.opts();
+        if (opts.dryRun && opts.import === undefined) {
+          throw new Error("--dry-run only applies to --import.");
+        }
         const auth = resolveAuth(this);
         const { provider, organization, repository } = resolveRepoArgs(
           [providerArg, organizationArg, repositoryArg],
@@ -164,11 +167,6 @@ Examples:
           "tools",
           [],
         );
-        const opts = this.opts();
-
-        if (opts.dryRun && opts.import === undefined) {
-          throw new Error("--dry-run only applies to --import.");
-        }
 
         // ── Mode: import ────────────────────────────────────────────────
         if (opts.import !== undefined) {
@@ -218,8 +216,6 @@ Examples:
             canUnlinkStandards: auth.kind === "account-token",
           });
 
-          // Ignore rules from `exclude`, checked with the API's dry run so the
-          // preview shows what Codacy would refuse before anything is written.
           const ignorePlan = planIgnoreRules(config, allTools);
           const rulesReason = `Imported from ${path.basename(resolvedPath)}`;
           const printRules = (outcome: IgnoreRulesOutcome, dryRun: boolean) =>
@@ -295,7 +291,6 @@ Examples:
             );
           }
 
-          // After a 409 in the preview there is nothing to send.
           let rulesErrors: ImportFailure[] = [];
           if (ignorePlan.planned.length > 0 && !rulesPreview?.configurationFile) {
             const rulesSpinner = ora("Adding ignore rules...").start();

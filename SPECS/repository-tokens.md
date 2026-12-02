@@ -46,7 +46,7 @@ depends on it). Both flag and env values are trimmed.
 > it. Source: Linear project *"Project token works in selected API v3
 > (+expiration)"*.
 >
-> **Last verified against API `57.4.17`** (2026-09-09). Since `57.4.x` the spec
+> **Last verified against API `58.11.0`** (2026-12-02). Since `57.4.x` the spec
 > declares the `ProjectTokenAuth` security scheme (`project-token` header) on
 > each supported operation, so the whitelist is now machine-checkable:
 >
@@ -64,7 +64,7 @@ depends on it). Both flag and env values are trimmed.
 > On `57.3.9` (the previously pinned build) the scheme was not declared
 > anywhere, which is why this table was maintained by hand.
 
-Codacy accepts a repository token on **exactly** these 14 operations. Everywhere
+Codacy accepts a repository token on **exactly** these 19 operations. Everywhere
 else it is rejected as if no token had been sent.
 
 | operationId | Method | Used by this CLI |
@@ -84,6 +84,10 @@ else it is rejected as if no token had been sent.
 | `getRepository` | GET | — |
 | `listIgnoredFiles` | GET | — |
 | `searchAiInventoryCategories` | POST | — |
+| `listRepositoryIgnoreRules` | GET | — |
+| `listRepositoryIgnoreRuleTools` | GET | — |
+| `updateRepositoryIgnoreRule` | PATCH | — |
+| `deleteRepositoryIgnoreRules` | POST | — |
 
 `ToolsService.listTools` / `listPatterns` / `getPattern` are declared
 `security: []` in the spec — unauthenticated, so they work with any token or

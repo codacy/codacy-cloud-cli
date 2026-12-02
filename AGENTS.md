@@ -90,7 +90,7 @@ codacy-cloud-cli/
 - **Proxy / TLS:** never hand-roll this. Outbound HTTP configuration is delegated to `configureProxy()` from `@codacy/tooling`, wrapped by `configureProxyFromEnv()` in `src/utils/proxy.ts` and called once at the top of `src/index.ts`. It installs a global `undici` dispatcher, so every `fetch` — the generated client and the CVE lookup alike — is covered without touching generated code. Keeping the implementation upstream is what keeps the environment contract identical to the Codacy Analysis CLI; a local reimplementation would drift. If proxy behavior needs to change, change it in `analysis-cli`'s `packages/tooling/src/proxy.ts` and bump the dependency here.
 - **Authentication — two token kinds.** Read `SPECS/repository-tokens.md` before touching auth or adding a command.
   - An **account token** (`api-token` header) reaches everything its owner can see.
-  - A **repository token** (`project-token` header) is scoped to one repository. It is accepted only on a fixed whitelist of 13 operations; everywhere else Codacy rejects it as if no token had been sent.
+  - A **repository token** (`project-token` header) is scoped to one repository. It is accepted only on a fixed whitelist of 19 operations; everywhere else Codacy rejects it as if no token had been sent.
   - Every command that calls the API resolves auth first, via `resolveAuth(this)` from `src/utils/auth.ts` (returns a `RemoteAuth` discriminated union), and declares `.addOption(repositoryTokenOption())` so `--repository-token` parses.
   - **New commands must decide their token scope**, using the whitelist in `SPECS/repository-tokens.md`:
     - account-only end to end → `resolveAccountAuth(this, "<why a repository token can't do it>")`

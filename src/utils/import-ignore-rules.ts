@@ -11,53 +11,38 @@ import { errorReason } from "./error";
 import { createTable } from "./output";
 import { sanitizeText } from "./sanitize";
 
-/** The add endpoint takes 1 to 100 rules per request. */
 export const MAX_RULES_PER_REQUEST = 100;
 
 export interface PlannedRule {
-  /** What is sent: the pattern as written, or the literal path without its escapes. */
   path: string;
   type: IgnoreRuleType;
-  /** Tool UUIDs. Empty means every tool. */
   tools: string[];
   toolNames: string[];
-  /** The pattern as written in the config, for printing. */
   source: string;
 }
 
 export interface SkippedRule {
   pattern: string;
-  /** Empty means every tool (a global pattern). */
   toolNames: string[];
   error: "InvalidPattern" | "LimitReached" | "UnknownTool" | "LeadingSlash";
   message: string;
 }
 
 export interface IgnoreRulesPlan {
-  /** Global rules first, then tool rules, each in file order. One rule per (path, type). */
   planned: PlannedRule[];
-  /** Patterns the CLI doesn't send. */
   skipped: SkippedRule[];
 }
 
 export interface IgnoreRulesOutcome {
   added: PlannedRule[];
   alreadyExists: PlannedRule[];
-  /** Rules the API refused, other than AlreadyExists. */
   refused: SkippedRule[];
-  /** Batches that failed as a whole. The only part of the rules step that counts as an import error. */
   errors: ImportFailure[];
-  /** The repository has a Codacy configuration file (409), so no rules were sent after it. */
   configurationFile: boolean;
 }
 
 const GLOB_SPECIAL = /[*?[\]{}()]/;
 
-/**
- * A literal path with a `/` goes as a `file` rule without its escapes, the way stored
- * single-file rules look. Everything else goes as a `glob`, as written: a literal without
- * `/` matches that name in every folder in the Analysis CLI, which a `file` rule wouldn't.
- */
 export function toRule(pattern: string): { path: string; type: IgnoreRuleType } {
   const asGlob = { path: pattern, type: "glob" as const };
   if (/^[!#/]/.test(pattern)) return asGlob;
@@ -88,12 +73,6 @@ function skipMessage(skip: Omit<SkippedRule, "message">): string {
     : `Tools ${skip.toolNames.join(", ")} aren't on Codacy.`;
 }
 
-/**
- * Turns the global `exclude` into rules for every tool and each tool's `exclude` into rules
- * for that tool. A pattern on several tools becomes one rule with all of them, because the
- * API refuses a second rule with the same path and type whatever its tools. A pattern that
- * is also global stays global only.
- */
 export function planIgnoreRules(config: CodacyConfig, allTools: Tool[]): IgnoreRulesPlan {
   const planned = new Map<string, PlannedRule>();
   const skipped = new Map<string, Omit<SkippedRule, "message">>();
@@ -154,10 +133,6 @@ export function planIgnoreRules(config: CodacyConfig, allTools: Tool[]): IgnoreR
   };
 }
 
-/**
- * Adds the rules 100 at a time, in plan order, so that past a limit the API keeps the earlier
- * rules. A 409 stops the step. Any other failure marks that batch and the next one still goes.
- */
 export async function sendIgnoreRules(
   provider: string,
   organization: string,
@@ -223,7 +198,6 @@ export async function sendIgnoreRules(
   return outcome;
 }
 
-/** Prints what the rules step did, or would do in a dry run, and every pattern it didn't import. */
 export function printIgnoreRulesOutcome(
   skipped: SkippedRule[],
   outcome: IgnoreRulesOutcome,
