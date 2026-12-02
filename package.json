@@ -59,6 +59,7 @@
     "update-notifier": "5.1.0"
   },
   "overrides": {
+    "cross-spawn": "^7.1.0",
     "package-json": "7.0.0",
     "got": "11.8.6"
   },
