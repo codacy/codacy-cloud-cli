@@ -1,5 +1,13 @@
 # @codacy/codacy-cloud-cli
 
+## 1.16.0
+
+### Minor Changes
+
+- [#74](https://github.com/codacy/codacy-cloud-cli/pull/74) [`65a4b0d`](https://github.com/codacy/codacy-cloud-cli/commit/65a4b0d1a1c0aed1cd3a1b7c409d400b8ab3a988) Thanks [@manufacturist](https://github.com/manufacturist)! - `tools --import --source autoconfig` records the imported ignore rules as added by auto-configuration. The import also skips `exclude` patterns that Codacy's default ignores already cover, instead of adding them as duplicate rules.
+
+- [#73](https://github.com/codacy/codacy-cloud-cli/pull/73) [`6a1fc91`](https://github.com/codacy/codacy-cloud-cli/commit/6a1fc91957b2792139b2cceb677e698ed72be529) Thanks [@manufacturist](https://github.com/manufacturist)! - `tools --import` now imports the config's `exclude` patterns, global and per tool, as ignore rules on Codacy, and lists every pattern it doesn't import with the reason. New `--dry-run` flag shows the whole import without changing anything.
+
 ## 1.15.0
 
 ### Minor Changes
