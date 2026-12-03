@@ -5,12 +5,15 @@ import * as fs from "fs";
 import { AnalysisService } from "../api/client/services/AnalysisService";
 import { ToolsService } from "../api/client/services/ToolsService";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
+import { RepositoryService } from "../api/client/services/RepositoryService";
+import { ApiError } from "../api/client/core/ApiError";
 import * as importConfig from "../utils/import-config";
 import * as prompt from "../utils/prompt";
 
 vi.mock("../api/client/services/AnalysisService");
 vi.mock("../api/client/services/CodingStandardsService");
 vi.mock("../api/client/services/ToolsService");
+vi.mock("../api/client/services/RepositoryService");
 vi.mock("../utils/credentials", () => ({ loadCredentials: vi.fn(() => null) }));
 vi.mock("../utils/git-remote", () => ({
   detectRepoContext: vi.fn(() => ({
@@ -629,6 +632,212 @@ describe("tools command", () => {
       // Both remedies the default hint suggests are themselves refused here.
       expect(output).toContain("can't be unlinked with a repository token");
       expect(output).not.toContain("Use --force to unlink them");
+    });
+  });
+
+  describe("--import with exclude patterns", () => {
+    const tmpConfigPath = "/tmp/test-import-exclude.json";
+    const eslintTool = {
+      uuid: "uuid-eslint",
+      name: "ESLint",
+      shortName: "eslint",
+      prefix: "ESLint_",
+      languages: ["TypeScript"],
+      clientSide: false,
+      standalone: false,
+      configurable: true,
+    };
+
+    function writeConfig(exclude?: string[]) {
+      fs.writeFileSync(
+        tmpConfigPath,
+        JSON.stringify({
+          version: 1,
+          exclude,
+          tools: [
+            {
+              toolId: "ESLint",
+              patterns: [{ patternId: "no-unused-vars" }],
+              exclude: ["**/__tests__/**"],
+            },
+          ],
+        }),
+      );
+    }
+
+    const addCalls = () => vi.mocked(RepositoryService.addRepositoryIgnoreRules).mock.calls;
+
+    beforeEach(() => {
+      writeConfig(["src/generated/**", "/vendor/**"]);
+      vi.mocked(AnalysisService.updateRepositoryToolPatterns).mockResolvedValue(undefined as any);
+      vi.mocked(AnalysisService.configureTool).mockResolvedValue(undefined as any);
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+        successful: [],
+        failed: [],
+      });
+      vi.spyOn(importConfig, "fetchAllTools").mockResolvedValue([eslintTool] as any);
+      vi.spyOn(importConfig, "getLocalSupportedToolIds").mockResolvedValue(["ESLint"]);
+      vi.mocked(AnalysisService.getRepositoryWithAnalysis).mockResolvedValue({
+        data: {
+          repository: {
+            provider: "gh",
+            owner: "test-org",
+            name: "test-repo",
+            standards: [],
+            languages: [],
+            problems: [],
+          },
+        },
+      } as any);
+    });
+
+    afterEach(() => {
+      if (fs.existsSync(tmpConfigPath)) fs.unlinkSync(tmpConfigPath);
+    });
+
+    it("previews with dryRun, then adds the same rules with the import reason", async () => {
+      const program = createProgram();
+      await program.parseAsync([
+        "node", "test", "tools", "gh", "test-org", "test-repo",
+        "--import", tmpConfigPath, "-y",
+      ]);
+
+      expect(addCalls().map((c) => c[4])).toEqual([true, false]);
+      expect(addCalls()[1][3].rules).toEqual([
+        { path: "src/generated/**", type: "glob", tools: [], reason: "Imported from test-import-exclude.json" },
+        { path: "**/__tests__/**", type: "glob", tools: ["uuid-eslint"], reason: "Imported from test-import-exclude.json" },
+      ]);
+      const output = getAllOutput();
+      expect(output).toContain("2 ignore rules would be added, 1 for every tool and 1 for specific tools.");
+      expect(output).toContain("2 ignore rules added, 1 for every tool and 1 for specific tools.");
+      expect(output).toContain("/vendor/**");
+      expect(output).toContain("imported successfully");
+    });
+
+    it("--dry-run shows the whole import, writes nothing and doesn't prompt", async () => {
+      const confirm = vi.spyOn(prompt, "confirmAction");
+
+      const program = createProgram();
+      await program.parseAsync([
+        "node", "test", "tools", "gh", "test-org", "test-repo",
+        "--import", tmpConfigPath, "--dry-run",
+      ]);
+
+      expect(addCalls().map((c) => c[4])).toEqual([true]);
+      expect(AnalysisService.configureTool).not.toHaveBeenCalled();
+      expect(AnalysisService.updateRepositoryToolPatterns).not.toHaveBeenCalled();
+      expect(confirm).not.toHaveBeenCalled();
+      const output = getAllOutput();
+      expect(output).toContain("will be reconfigured: ESLint");
+      expect(output).toContain("would be added");
+      expect(output).toContain("Dry run, nothing was changed.");
+    });
+
+    it("refuses --dry-run without --import", async () => {
+      vi.spyOn(process, "exit").mockImplementation(() => {
+        throw new Error("process.exit called");
+      });
+
+      const program = createProgram();
+      await expect(
+        program.parseAsync(["node", "test", "tools", "gh", "test-org", "test-repo", "--dry-run"]),
+      ).rejects.toThrow("process.exit called");
+
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("--dry-run only applies to --import."));
+      expect(AnalysisService.listRepositoryTools).not.toHaveBeenCalled();
+    });
+
+    it("lists the rules already on Codacy on a second run and adds nothing", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockImplementation(
+        (_p, _o, _r, body) =>
+          Promise.resolve({
+            successful: [],
+            failed: body.rules.map((r) => ({
+              path: r.path,
+              type: r.type,
+              error: "AlreadyExists",
+              message: "A rule for this path already exists.",
+            })),
+          }) as any,
+      );
+
+      const program = createProgram();
+      await program.parseAsync([
+        "node", "test", "tools", "gh", "test-org", "test-repo",
+        "--import", tmpConfigPath, "-y",
+      ]);
+
+      const output = getAllOutput();
+      expect(output).toContain("0 ignore rules added.");
+      expect(output).toContain("2 already on Codacy.");
+      expect(output).toContain("imported successfully");
+    });
+
+    it("skips the rules with one line on a repository with a configuration file, and still imports the tools", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockRejectedValue(
+        new ApiError(
+          { method: "POST", url: "/ignore-rules" } as any,
+          { url: "/ignore-rules", ok: false, status: 409, statusText: "Conflict", body: {} },
+          "Conflict",
+        ),
+      );
+
+      const program = createProgram();
+      await program.parseAsync([
+        "node", "test", "tools", "gh", "test-org", "test-repo",
+        "--import", tmpConfigPath, "-y",
+      ]);
+
+      expect(addCalls()).toHaveLength(1);
+      expect(AnalysisService.configureTool).toHaveBeenCalled();
+      const output = getAllOutput();
+      expect(output).toContain(
+        `test-repo has a Codacy configuration file, so Codacy reads ignores from it. The 2 exclude patterns in ${tmpConfigPath} won't be imported.`,
+      );
+      expect(output).toContain("imported successfully");
+    });
+
+    it("counts a failed batch as an import error", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules)
+        .mockResolvedValueOnce({ successful: [], failed: [] })
+        .mockRejectedValueOnce(new Error("network down"));
+
+      const program = createProgram();
+      await program.parseAsync([
+        "node", "test", "tools", "gh", "test-org", "test-repo",
+        "--import", tmpConfigPath, "-y",
+      ]);
+
+      const output = getAllOutput();
+      expect(output).toContain("Import completed with 1 error(s):");
+      expect(output).toContain("2 ignore rules: network down");
+    });
+
+    it("makes no ignore rules call for a config without exclude", async () => {
+      fs.writeFileSync(
+        tmpConfigPath,
+        JSON.stringify({ version: 1, tools: [{ toolId: "ESLint", patterns: [] }] }),
+      );
+
+      const program = createProgram();
+      await program.parseAsync([
+        "node", "test", "tools", "gh", "test-org", "test-repo",
+        "--import", tmpConfigPath, "-y",
+      ]);
+
+      expect(RepositoryService.addRepositoryIgnoreRules).not.toHaveBeenCalled();
+      expect(getAllOutput()).not.toContain("ignore rule");
+    });
+
+    it("imports the rules with a repository token", async () => {
+      const program = createProgram();
+      await program.parseAsync([
+        "node", "test", "tools", "gh", "test-org", "test-repo",
+        "--import", tmpConfigPath, "-y", "--repository-token", "rt",
+      ]);
+
+      expect(addCalls().map((c) => c[4])).toEqual([true, false]);
+      expect(getAllOutput()).toContain("2 ignore rules added");
     });
   });
 });
