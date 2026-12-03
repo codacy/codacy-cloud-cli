@@ -4,6 +4,7 @@ import type ora from "ora";
 import { CodacyConfig } from "../types/codacy-config";
 import { Tool } from "../api/client/models/Tool";
 import { IgnoreRuleType } from "../api/client/models/IgnoreRuleType";
+import { NewIgnoreRuleSource } from "../api/client/models/NewIgnoreRuleSource";
 import { ApiError } from "../api/client/core/ApiError";
 import { RepositoryService } from "../api/client/services/RepositoryService";
 import { chunk, ImportFailure, resolveToolId } from "./import-config";
@@ -31,6 +32,7 @@ export interface SkippedRule {
 export interface IgnoreRulesPlan {
   planned: PlannedRule[];
   skipped: SkippedRule[];
+  coveredByDefaults: string[];
 }
 
 export interface IgnoreRulesOutcome {
@@ -43,23 +45,91 @@ export interface IgnoreRulesOutcome {
 
 const GLOB_SPECIAL = /[*?[\]{}()]/;
 
+// Mirrors foundation's CodacyDefaultIgnores, which the server applies to every repository.
+const DEFAULT_IGNORED_FOLDERS = [
+  "node_modules",
+  "bower_components",
+  "vendor",
+  "thirdParty",
+  "thirdparty",
+  "third_Party",
+  "third_party",
+  "third-Party",
+  "third-party",
+  "sample",
+  "samples",
+  "release",
+  "releases",
+  "build",
+  "builds",
+  "dist",
+  "external",
+  "libs",
+];
+
+const DEFAULT_IGNORED_FILE_ENDINGS = [
+  ".min.css",
+  "-min.css",
+  ".min.js",
+  "-min.js",
+  "d3.js",
+  "angular.js",
+  "angular-resource.js",
+  "select2.js",
+  "select2-resource.js",
+  "-ace.js",
+  "typeahead.js",
+  "jquery-ui.js",
+  "reveal.js",
+  "three.js",
+  "chart.js",
+  "jquery.js",
+  "underscore.js",
+  "lodash.js",
+  "bootstrap.js",
+  "bootstrap.css",
+  "font-awesome.css",
+  ".Designer.cs",
+  ".designer.cs",
+];
+
+function literalOf(text: string): string | undefined {
+  let literal = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\" && i + 1 < text.length) {
+      literal += text[++i];
+      continue;
+    }
+    if (GLOB_SPECIAL.test(c)) return undefined;
+    literal += c;
+  }
+  return literal;
+}
+
 export function toRule(pattern: string): { path: string; type: IgnoreRuleType } {
   const asGlob = { path: pattern, type: "glob" as const };
   if (/^[!#/]/.test(pattern)) return asGlob;
-  let literal = "";
-  for (let i = 0; i < pattern.length; i++) {
-    const c = pattern[i];
-    if (c === "\\" && i + 1 < pattern.length) {
-      literal += pattern[++i];
-      continue;
-    }
-    if (GLOB_SPECIAL.test(c)) return asGlob;
-    literal += c;
-  }
+  const literal = literalOf(pattern);
+  if (literal === undefined) return asGlob;
   const segments = literal.split("/");
   const isPath =
     segments.length > 1 && segments.every((s) => s !== "" && s !== "." && s !== "..");
   return isPath ? { path: literal, type: "file" } : asGlob;
+}
+
+export function coveredByDefaults(pattern: string): boolean {
+  if (/^[!#/]/.test(pattern)) return false;
+  const segments = pattern.split("/");
+  const last = segments[segments.length - 1];
+  const ending = literalOf(last.startsWith("*") && !last.startsWith("**") ? last.slice(1) : last);
+  if (ending !== undefined && DEFAULT_IGNORED_FILE_ENDINGS.some((e) => ending.endsWith(e))) {
+    return true;
+  }
+  return segments.slice(0, -1).some((segment) => {
+    const folder = literalOf(segment);
+    return folder !== undefined && DEFAULT_IGNORED_FOLDERS.some((f) => folder.endsWith(f));
+  });
 }
 
 const ruleKey = (rule: { path: string; type: IgnoreRuleType }) => `${rule.type}\0${rule.path}`;
@@ -76,6 +146,7 @@ function skipMessage(skip: Omit<SkippedRule, "message">): string {
 export function planIgnoreRules(config: CodacyConfig, allTools: Tool[]): IgnoreRulesPlan {
   const planned = new Map<string, PlannedRule>();
   const skipped = new Map<string, Omit<SkippedRule, "message">>();
+  const covered = new Set<string>();
 
   const skip = (pattern: string, error: "UnknownTool" | "LeadingSlash", toolName?: string) => {
     const key = `${error}\0${pattern}`;
@@ -91,6 +162,10 @@ export function planIgnoreRules(config: CodacyConfig, allTools: Tool[]): IgnoreR
   for (const pattern of globalPatterns) {
     if (pattern.startsWith("/")) {
       skip(pattern, "LeadingSlash");
+      continue;
+    }
+    if (coveredByDefaults(pattern)) {
+      covered.add(pattern);
       continue;
     }
     const rule = toRule(pattern);
@@ -114,6 +189,10 @@ export function planIgnoreRules(config: CodacyConfig, allTools: Tool[]): IgnoreR
         skip(pattern, "LeadingSlash", tool.name);
         continue;
       }
+      if (coveredByDefaults(pattern)) {
+        covered.add(pattern);
+        continue;
+      }
       const rule = toRule(pattern);
       const key = ruleKey(rule);
       if (globalKeys.has(key)) continue;
@@ -130,6 +209,7 @@ export function planIgnoreRules(config: CodacyConfig, allTools: Tool[]): IgnoreR
   return {
     planned: [...planned.values()],
     skipped: [...skipped.values()].map((s) => ({ ...s, message: skipMessage(s) })),
+    coveredByDefaults: [...covered],
   };
 }
 
@@ -138,7 +218,7 @@ export async function sendIgnoreRules(
   organization: string,
   repository: string,
   planned: PlannedRule[],
-  reason: string,
+  origin: { source: NewIgnoreRuleSource; reason: string },
   options: { dryRun: boolean; spinner?: ReturnType<typeof ora> },
 ): Promise<IgnoreRulesOutcome> {
   const outcome: IgnoreRulesOutcome = {
@@ -162,7 +242,7 @@ export async function sendIgnoreRules(
         provider,
         organization,
         repository,
-        { rules: batch.map((r) => ({ path: r.path, type: r.type, tools: r.tools, reason })) },
+        { rules: batch.map((r) => ({ path: r.path, type: r.type, tools: r.tools, ...origin })) },
         options.dryRun,
       );
       // Every rule comes back in `successful` or `failed`, with its path as sent.
@@ -199,16 +279,17 @@ export async function sendIgnoreRules(
 }
 
 export function printIgnoreRulesOutcome(
-  skipped: SkippedRule[],
+  plan: IgnoreRulesPlan,
   outcome: IgnoreRulesOutcome,
-  options: { dryRun: boolean; repository: string; configPath: string; plannedCount: number },
+  options: { dryRun: boolean; repository: string; configPath: string },
 ): void {
   console.log();
   if (outcome.configurationFile) {
+    const count = plan.planned.length;
     console.log(
       ansis.yellow(
         `⚠ ${sanitizeText(options.repository)} has a Codacy configuration file, so Codacy reads ignores from it. ` +
-          `The ${options.plannedCount} exclude ${pluralize("pattern", options.plannedCount)} in ${sanitizeText(options.configPath)} ` +
+          `The ${count} exclude ${pluralize("pattern", count)} in ${sanitizeText(options.configPath)} ` +
           `${options.dryRun ? "won't be" : "were not"} imported.`,
       ),
     );
@@ -232,8 +313,11 @@ export function printIgnoreRulesOutcome(
   if (outcome.alreadyExists.length > 0) {
     console.log(ansis.dim(`${outcome.alreadyExists.length} already on Codacy.`));
   }
+  if (plan.coveredByDefaults.length > 0) {
+    console.log(ansis.dim(`${plan.coveredByDefaults.length} already ignored by Codacy's defaults.`));
+  }
 
-  const notImported = [...skipped, ...outcome.refused];
+  const notImported = [...plan.skipped, ...outcome.refused];
   if (notImported.length === 0) return;
   console.log(
     `${notImported.length} exclude ${pluralize("pattern", notImported.length)} ${options.dryRun ? "won't be" : "weren't"} imported:`,

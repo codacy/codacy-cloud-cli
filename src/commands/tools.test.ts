@@ -704,8 +704,8 @@ describe("tools command", () => {
 
       expect(addCalls().map((c) => c[4])).toEqual([true, false]);
       expect(addCalls()[1][3].rules).toEqual([
-        { path: "src/generated/**", type: "glob", tools: [], reason: "Imported from test-import-exclude.json" },
-        { path: "**/__tests__/**", type: "glob", tools: ["uuid-eslint"], reason: "Imported from test-import-exclude.json" },
+        { path: "src/generated/**", type: "glob", tools: [], source: "user", reason: "Imported from test-import-exclude.json" },
+        { path: "**/__tests__/**", type: "glob", tools: ["uuid-eslint"], source: "user", reason: "Imported from test-import-exclude.json" },
       ]);
       const output = getAllOutput();
       expect(output).toContain("2 ignore rules would be added, 1 for every tool and 1 for specific tools.");
@@ -731,6 +731,39 @@ describe("tools command", () => {
       expect(output).toContain("will be reconfigured: ESLint");
       expect(output).toContain("would be added");
       expect(output).toContain("Dry run, nothing was changed.");
+    });
+
+    it("--source autoconfig records the rules as added by auto-configuration", async () => {
+      const program = createProgram();
+      await program.parseAsync([
+        "node", "test", "tools", "gh", "test-org", "test-repo",
+        "--import", tmpConfigPath, "--source", "autoconfig", "-y",
+      ]);
+
+      for (const call of addCalls()) {
+        expect(call[3].rules.every((r) => r.source === "autoconfig" && r.reason === "Auto-configuration")).toBe(true);
+      }
+    });
+
+    it("refuses --source without --import, and a source other than user or autoconfig", async () => {
+      vi.spyOn(process, "exit").mockImplementation(() => {
+        throw new Error("process.exit called");
+      });
+
+      await expect(
+        createProgram().parseAsync(["node", "test", "tools", "gh", "test-org", "test-repo", "--source", "autoconfig"]),
+      ).rejects.toThrow("process.exit called");
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("--source only applies to --import."));
+
+      const program = createProgram();
+      program.exitOverride();
+      program.commands[0].exitOverride();
+      await expect(
+        program.parseAsync([
+          "node", "test", "tools", "gh", "test-org", "test-repo", "--import", tmpConfigPath, "--source", "default",
+        ]),
+      ).rejects.toThrow("Use user or autoconfig.");
+      expect(RepositoryService.addRepositoryIgnoreRules).not.toHaveBeenCalled();
     });
 
     it("refuses --dry-run without --import", async () => {

@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
+  coveredByDefaults,
   planIgnoreRules,
   printIgnoreRulesOutcome,
   sendIgnoreRules,
   toRule,
+  IgnoreRulesPlan,
   PlannedRule,
 } from "./import-ignore-rules";
 import { RepositoryService } from "../api/client/services/RepositoryService";
@@ -72,14 +74,14 @@ describe("planIgnoreRules", () => {
 
   it("groups a pattern on several tools into one rule, after the global rules", () => {
     const plan = planIgnoreRules(
-      config(["dist/**"], [
+      config(["out/**"], [
         { toolId: "ESLint", exclude: ["**/__tests__/**"] },
         { toolId: "pylint", exclude: ["**/__tests__/**"] },
       ]),
       allTools,
     );
     expect(plan.planned.map((r) => [r.path, r.tools])).toEqual([
-      ["dist/**", []],
+      ["out/**", []],
       ["**/__tests__/**", ["uuid-eslint", "uuid-pylint"]],
     ]);
     expect(plan.planned[1].toolNames).toEqual(["ESLint", "Pylint"]);
@@ -87,7 +89,7 @@ describe("planIgnoreRules", () => {
 
   it("keeps only the global rule for a pattern that is also global", () => {
     const plan = planIgnoreRules(
-      config(["dist/**"], [{ toolId: "ESLint", exclude: ["dist/**"] }]),
+      config(["out/**"], [{ toolId: "ESLint", exclude: ["out/**"] }]),
       allTools,
     );
     expect(plan.planned).toHaveLength(1);
@@ -128,7 +130,50 @@ describe("planIgnoreRules", () => {
     expect(planIgnoreRules(config(undefined, [{ toolId: "ESLint" }]), allTools)).toEqual({
       planned: [],
       skipped: [],
+      coveredByDefaults: [],
     });
+  });
+});
+
+describe("coveredByDefaults", () => {
+  it.each([
+    "node_modules/**",
+    "packages/app/node_modules/**",
+    "**/dist/**",
+    "src/vendor/**/*.ts",
+    "third_party/**",
+    "*.min.js",
+    "**/*-min.css",
+    "jquery.js",
+    "static/js/jquery.js",
+    "*.Designer.cs",
+    "libs/a\\[1\\].js",
+  ])("%s is already ignored by Codacy's defaults", (pattern) => {
+    expect(coveredByDefaults(pattern)).toBe(true);
+  });
+
+  it.each([
+    "src/generated/**",
+    "Pods/**",
+    "**/__tests__/**",
+    "*.js",
+    "*.min.*",
+    "dist",
+    "**",
+    "!node_modules/**",
+    "{dist,out}/**",
+    "src/app.js",
+  ])("%s is not", (pattern) => {
+    expect(coveredByDefaults(pattern)).toBe(false);
+  });
+
+  it("leaves the patterns the defaults cover out of the plan, globally and per tool", () => {
+    const plan = planIgnoreRules(
+      config(["node_modules/**", "src/generated/**"], [{ toolId: "ESLint", exclude: ["*.min.js", "**/__tests__/**"] }]),
+      allTools,
+    );
+    expect(plan.planned.map((r) => r.path)).toEqual(["src/generated/**", "**/__tests__/**"]);
+    expect(plan.coveredByDefaults).toEqual(["node_modules/**", "*.min.js"]);
   });
 });
 
@@ -141,9 +186,14 @@ describe("sendIgnoreRules", () => {
     vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({ successful: [], failed: [] });
     const planned = Array.from({ length: 250 }, (_, i) => rule(`src/${i}/**`));
 
-    const outcome = await sendIgnoreRules("gh", "org", "repo", planned, "Imported from codacy.config.json", {
-      dryRun: true,
-    });
+    const outcome = await sendIgnoreRules(
+      "gh",
+      "org",
+      "repo",
+      planned,
+      { source: "user", reason: "Imported from codacy.config.json" },
+      { dryRun: true },
+    );
 
     const calls = vi.mocked(RepositoryService.addRepositoryIgnoreRules).mock.calls;
     expect(calls.map((c) => c[3].rules.length)).toEqual([100, 100, 50]);
@@ -151,10 +201,29 @@ describe("sendIgnoreRules", () => {
       path: "src/100/**",
       type: "glob",
       tools: [],
+      source: "user",
       reason: "Imported from codacy.config.json",
     });
     expect(calls.every((c) => c[4] === true)).toBe(true);
     expect(outcome.added).toHaveLength(250);
+  });
+
+  it("sends the source and reason it is given on every rule", async () => {
+    vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({ successful: [], failed: [] });
+
+    await sendIgnoreRules(
+      "gh",
+      "org",
+      "repo",
+      [rule("out/**")],
+      { source: "autoconfig", reason: "Auto-configuration" },
+      { dryRun: false },
+    );
+
+    expect(vi.mocked(RepositoryService.addRepositoryIgnoreRules).mock.calls[0][3].rules[0]).toMatchObject({
+      source: "autoconfig",
+      reason: "Auto-configuration",
+    });
   });
 
   it("maps refused rules back to their patterns, with AlreadyExists apart", async () => {
@@ -171,7 +240,7 @@ describe("sendIgnoreRules", () => {
       { path: "src/a.ts", type: "file", tools: [], toolNames: [], source: "src/a.ts" },
     ];
 
-    const outcome = await sendIgnoreRules("gh", "org", "repo", planned, "r", { dryRun: false });
+    const outcome = await sendIgnoreRules("gh", "org", "repo", planned, { source: "user", reason: "r" }, { dryRun: false });
 
     expect(outcome.added.map((r) => r.path)).toEqual(["dist/**"]);
     expect(outcome.alreadyExists.map((r) => r.path)).toEqual(["src/a.ts"]);
@@ -186,7 +255,7 @@ describe("sendIgnoreRules", () => {
       .mockResolvedValueOnce({ successful: [], failed: [] });
     const planned = Array.from({ length: 150 }, (_, i) => rule(`src/${i}/**`));
 
-    const outcome = await sendIgnoreRules("gh", "org", "repo", planned, "r", { dryRun: false });
+    const outcome = await sendIgnoreRules("gh", "org", "repo", planned, { source: "user", reason: "r" }, { dryRun: false });
 
     expect(RepositoryService.addRepositoryIgnoreRules).toHaveBeenCalledTimes(2);
     expect(outcome.errors).toEqual([
@@ -199,7 +268,7 @@ describe("sendIgnoreRules", () => {
     vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockRejectedValue(apiError(409));
     const planned = Array.from({ length: 150 }, (_, i) => rule(`src/${i}/**`));
 
-    const outcome = await sendIgnoreRules("gh", "org", "repo", planned, "r", { dryRun: true });
+    const outcome = await sendIgnoreRules("gh", "org", "repo", planned, { source: "user", reason: "r" }, { dryRun: true });
 
     expect(RepositoryService.addRepositoryIgnoreRules).toHaveBeenCalledTimes(1);
     expect(outcome.configurationFile).toBe(true);
@@ -211,7 +280,13 @@ describe("printIgnoreRulesOutcome", () => {
   const output = () =>
     (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0] ?? "")).join("\n");
   const empty = { added: [], alreadyExists: [], refused: [], errors: [], configurationFile: false };
-  const options = { dryRun: true, repository: "repo", configPath: ".codacy/codacy.config.json", plannedCount: 3 };
+  const options = { dryRun: true, repository: "repo", configPath: ".codacy/codacy.config.json" };
+  const plan = (overrides: Partial<IgnoreRulesPlan> = {}): IgnoreRulesPlan => ({
+    planned: [],
+    skipped: [],
+    coveredByDefaults: [],
+    ...overrides,
+  });
 
   beforeEach(() => {
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -219,20 +294,28 @@ describe("printIgnoreRulesOutcome", () => {
 
   it("prints the summary, the rules already on Codacy and the patterns not imported", () => {
     printIgnoreRulesOutcome(
-      [{ pattern: "/vendor/**", toolNames: [], error: "LeadingSlash", message: "Write vendor/** instead." }],
+      plan({
+        skipped: [{ pattern: "/vendor/**", toolNames: [], error: "LeadingSlash", message: "Write vendor/** instead." }],
+        coveredByDefaults: ["node_modules/**", "*.min.js"],
+      }),
       { ...empty, added: [rule("a/**"), rule("b/**", ["uuid-eslint"])], alreadyExists: [rule("c/**")] },
       options,
     );
     const text = output();
     expect(text).toContain("2 ignore rules would be added, 1 for every tool and 1 for specific tools.");
     expect(text).toContain("1 already on Codacy.");
+    expect(text).toContain("2 already ignored by Codacy's defaults.");
     expect(text).toContain("1 exclude pattern won't be imported:");
     expect(text).toContain("/vendor/**");
     expect(text).toContain("Write vendor/** instead.");
   });
 
   it("prints one line for a repository with a configuration file", () => {
-    printIgnoreRulesOutcome([], { ...empty, configurationFile: true }, options);
+    printIgnoreRulesOutcome(
+      plan({ planned: [rule("a/**"), rule("b/**"), rule("c/**")] }),
+      { ...empty, configurationFile: true },
+      options,
+    );
     expect(output()).toContain(
       "repo has a Codacy configuration file, so Codacy reads ignores from it. The 3 exclude patterns in .codacy/codacy.config.json won't be imported.",
     );
@@ -240,7 +323,7 @@ describe("printIgnoreRulesOutcome", () => {
 
   it("sanitizes patterns and messages", () => {
     printIgnoreRulesOutcome(
-      [],
+      plan(),
       {
         ...empty,
         refused: [{ pattern: "a\x1b[2J", toolNames: [], error: "InvalidPattern", message: "bad\x1b]52;c;x\x07" }],
