@@ -481,6 +481,15 @@ describe("applyStoredRules", () => {
     ]);
     expect(apply(p, rules, false).otherAutoconfig).toEqual([]);
   });
+
+  it("doesn't list as other a rule whose pattern the config has but the CLI skipped", () => {
+    const p: IgnoreRulesPlan = {
+      planned: [],
+      skipped: [{ pattern: "gone/**", toolNames: ["Gone"], error: "UnknownTool", message: "" }],
+      coveredByDefaults: [],
+    };
+    expect(apply(p, [stored("gone/**", [], "autoconfig", AUTOCONFIG_REASON)], true).otherAutoconfig).toEqual([]);
+  });
 });
 
 describe("printIgnoreRulesOutcome per-path lines", () => {

@@ -311,7 +311,7 @@ export function applyStoredRules(
 
   const listed = new Set([
     ...plan.planned.map(ruleKey),
-    ...plan.coveredByDefaults.map((p) => ruleKey(toRule(p))),
+    ...[...plan.coveredByDefaults, ...plan.skipped.map((s) => s.pattern)].map((p) => ruleKey(toRule(p))),
   ]);
   const otherAutoconfig = options.listOtherAutoconfig
     ? stored
