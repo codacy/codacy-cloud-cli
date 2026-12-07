@@ -80,6 +80,33 @@ function getAllOutput(): string {
     .join("\n");
 }
 
+// The exact ignore rules output of an import with every kind of row; an agent skill parses it.
+const DRY_RUN_BLOCK = [
+  "2 ignore rules would be added, 1 for every tool and 1 for specific tools.",
+  "  src/generated/**   every tool",
+  "  **/__tests__/**    ESLint",
+  "3 already on Codacy.",
+  "  docs/**       every tool        added by user",
+  "  legacy/**     every tool        added by auto-configuration",
+  "  fixtures/**   ESLint, Semgrep   added by autoconfig (other)",
+  "1 already ignored by Codacy's defaults.",
+  "  node_modules/**",
+  "2 other ignore rules from auto-configuration:",
+  "  old/**   every tool",
+  "  tmp/**   uuid-gone",
+  "3 exclude patterns won't be imported:",
+  "Pattern    Tools   Reason",
+  "/vendor/** All     A leading / matches nothing in the Codacy Analysis CLI. Write vendor/** instead.",
+  "scripts/** All     This path already has a rule for ESLint. Make that rule apply to every tool on Codacy.",
+  "e2e/**     Semgrep This path already has a rule for ESLint. Add the tool to that rule on Codacy.",
+  "",
+  "Dry run, nothing was changed.",
+].join("\n");
+
+const REAL_RUN_BLOCK = DRY_RUN_BLOCK.replace("2 ignore rules would be added", "✓ 2 ignore rules added")
+  .replace("won't be imported", "weren't imported")
+  .replace("Dry run, nothing was changed.", "✓ Configuration imported successfully.");
+
 describe("tools command", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -675,6 +702,11 @@ describe("tools command", () => {
         successful: [],
         failed: [],
       });
+      vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockReset();
+      vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockResolvedValue({
+        hasCodacyConfigurationFile: false,
+        data: [],
+      });
       vi.spyOn(importConfig, "fetchAllTools").mockResolvedValue([eslintTool] as any);
       vi.spyOn(importConfig, "getLocalSupportedToolIds").mockResolvedValue(["ESLint"]);
       vi.mocked(AnalysisService.getRepositoryWithAnalysis).mockResolvedValue({
@@ -871,6 +903,193 @@ describe("tools command", () => {
 
       expect(addCalls().map((c) => c[4])).toEqual([true, false]);
       expect(getAllOutput()).toContain("2 ignore rules added");
+    });
+
+    describe("against the stored rules", () => {
+      const semgrepTool = { ...eslintTool, uuid: "uuid-semgrep", name: "Semgrep", shortName: "semgrep", prefix: "Semgrep_" };
+      const listCalls = () => vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls;
+      const stored = (path: string, tools: string[], source: "user" | "autoconfig" | "default", reason?: string) => ({
+        path,
+        type: "glob" as const,
+        tools,
+        source,
+        reason,
+      });
+
+      function writeFullConfig() {
+        fs.writeFileSync(
+          tmpConfigPath,
+          JSON.stringify({
+            version: 1,
+            exclude: ["src/generated/**", "docs/**", "legacy/**", "scripts/**", "node_modules/**", "/vendor/**"],
+            tools: [
+              { toolId: "ESLint", patterns: [], exclude: ["**/__tests__/**", "fixtures/**", "e2e/**"] },
+              { toolId: "Semgrep", patterns: [], exclude: ["fixtures/**", "e2e/**"] },
+            ],
+          }),
+        );
+      }
+
+      // Two pages: the CLI must follow the cursor, and skip the Codacy defaults.
+      function mockStoredRules() {
+        vi.mocked(RepositoryService.listRepositoryIgnoreRules)
+          .mockResolvedValueOnce({
+            hasCodacyConfigurationFile: false,
+            data: [
+              stored("docs/**", [], "user", "Imported from codacy.config.json"),
+              stored("legacy/**", [], "autoconfig", "Auto-configuration"),
+              stored("fixtures/**", ["uuid-eslint", "uuid-semgrep"], "autoconfig", "Repository setup"),
+              stored("scripts/**", ["uuid-eslint"], "user"),
+            ],
+            pagination: { cursor: "2", limit: 4 },
+          } as any)
+          .mockResolvedValueOnce({
+            hasCodacyConfigurationFile: false,
+            data: [
+              stored("e2e/**", ["uuid-eslint"], "user"),
+              stored("old/**", [], "autoconfig", "Auto-configuration"),
+              stored("tmp/**", ["uuid-gone"], "autoconfig", "Auto-configuration"),
+              stored("**/node_modules/**", [], "default", "Dependencies"),
+            ],
+          } as any);
+      }
+
+      beforeEach(() => {
+        writeFullConfig();
+        mockStoredRules();
+        vi.spyOn(importConfig, "fetchAllTools").mockResolvedValue([eslintTool, semgrepTool] as any);
+        vi.spyOn(importConfig, "getLocalSupportedToolIds").mockResolvedValue(["ESLint", "Semgrep"]);
+      });
+
+      // Without the color codes, which cli-table3 adds per cell.
+      const plainOutput = () => getAllOutput().replace(/\x1b\[[0-9;]*m/g, "");
+
+      // The ignore rules block, from its first line to the end, without trailing spaces.
+      const rulesBlock = (first: string) => {
+        const lines = plainOutput().split("\n").map((l) => l.trimEnd());
+        return lines.slice(lines.findIndex((l) => l.includes(first))).join("\n");
+      };
+
+      it("prints every kind of row in the dry run, and sends only the new rules", async () => {
+        await createProgram().parseAsync([
+          "node", "test", "tools", "gh", "test-org", "test-repo",
+          "--import", tmpConfigPath, "--source", "autoconfig", "--dry-run",
+        ]);
+
+        expect(listCalls().map((c) => c[3])).toEqual([undefined, "2"]);
+        expect(addCalls()).toHaveLength(1);
+        expect(addCalls()[0][3].rules.map((r) => [r.path, r.tools])).toEqual([
+          ["src/generated/**", []],
+          ["**/__tests__/**", ["uuid-eslint"]],
+        ]);
+        expect(rulesBlock("ignore rules would be added")).toBe(DRY_RUN_BLOCK);
+      });
+
+      it("reads the stored rules once and prints the same rows after the real request", async () => {
+        await createProgram().parseAsync([
+          "node", "test", "tools", "gh", "test-org", "test-repo",
+          "--import", tmpConfigPath, "--source", "autoconfig", "-y",
+        ]);
+
+        expect(listCalls()).toHaveLength(2); // one read, two pages
+        expect(addCalls().map((c) => c[4])).toEqual([true, false]);
+        expect(addCalls()[1][3].rules.map((r) => r.path)).toEqual(["src/generated/**", "**/__tests__/**"]);
+        expect(rulesBlock("ignore rules added")).toBe(REAL_RUN_BLOCK);
+      });
+
+      it("prints no rules from auto-configuration without --source autoconfig", async () => {
+        await createProgram().parseAsync([
+          "node", "test", "tools", "gh", "test-org", "test-repo",
+          "--import", tmpConfigPath, "--dry-run",
+        ]);
+
+        const output = plainOutput();
+        expect(output).toContain("3 already on Codacy.");
+        expect(output).not.toContain("from auto-configuration");
+        expect(output).not.toContain("old/**");
+      });
+
+      it("lists earlier auto-configuration rules with --source autoconfig even for a config without exclude", async () => {
+        fs.writeFileSync(tmpConfigPath, JSON.stringify({ version: 1, tools: [{ toolId: "ESLint", patterns: [] }] }));
+
+        await createProgram().parseAsync([
+          "node", "test", "tools", "gh", "test-org", "test-repo",
+          "--import", tmpConfigPath, "--source", "autoconfig", "-y",
+        ]);
+
+        expect(RepositoryService.addRepositoryIgnoreRules).not.toHaveBeenCalled();
+        const output = plainOutput();
+        expect(output).toContain("0 ignore rules would be added.");
+        expect(output).toContain("3 other ignore rules from auto-configuration:");
+        expect(output).toContain("  legacy/**   every tool");
+      });
+
+      it("adds nothing and still prints the rows when every rule is on Codacy", async () => {
+        fs.writeFileSync(tmpConfigPath, JSON.stringify({ version: 1, exclude: ["docs/**"], tools: [] }));
+
+        await createProgram().parseAsync([
+          "node", "test", "tools", "gh", "test-org", "test-repo",
+          "--import", tmpConfigPath, "-y",
+        ]);
+
+        expect(RepositoryService.addRepositoryIgnoreRules).not.toHaveBeenCalled();
+        const output = plainOutput();
+        expect(output).toContain("0 ignore rules would be added.");
+        expect(output).toContain("0 ignore rules added.");
+        expect(output.match(/1 already on Codacy\.\n {2}docs\/\*\* {3}every tool {3}added by user/g)).toHaveLength(2);
+      });
+
+      it("keeps the configuration file path when the stored rules say there is one", async () => {
+        vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockReset();
+        vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockResolvedValue({
+          hasCodacyConfigurationFile: true,
+          data: [stored("docs/**", [], "user")],
+        });
+        vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockRejectedValue(
+          new ApiError(
+            { method: "POST", url: "/ignore-rules" } as any,
+            { url: "/ignore-rules", ok: false, status: 409, statusText: "Conflict", body: {} },
+            "Conflict",
+          ),
+        );
+
+        await createProgram().parseAsync([
+          "node", "test", "tools", "gh", "test-org", "test-repo",
+          "--import", tmpConfigPath, "-y",
+        ]);
+
+        expect(addCalls()).toHaveLength(1);
+        expect(getAllOutput()).toContain("The 7 exclude patterns in");
+      });
+
+      it("stops with an error before any change when the stored rules can't be read", async () => {
+        vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockReset();
+        vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockRejectedValue(
+          new ApiError(
+            { method: "GET", url: "/ignore-rules" } as any,
+            { url: "/ignore-rules", ok: false, status: 500, statusText: "", body: { message: "boom" } },
+            "Internal Server Error",
+          ),
+        );
+        vi.spyOn(process, "exit").mockImplementation(() => {
+          throw new Error("process.exit called");
+        });
+        const confirm = vi.spyOn(prompt, "confirmAction");
+
+        await expect(
+          createProgram().parseAsync([
+            "node", "test", "tools", "gh", "test-org", "test-repo",
+            "--import", tmpConfigPath, "-y",
+          ]),
+        ).rejects.toThrow("process.exit called");
+
+        expect(console.error).toHaveBeenCalledWith(expect.stringContaining("boom"));
+        expect(RepositoryService.addRepositoryIgnoreRules).not.toHaveBeenCalled();
+        expect(AnalysisService.configureTool).not.toHaveBeenCalled();
+        expect(AnalysisService.updateRepositoryToolPatterns).not.toHaveBeenCalled();
+        expect(confirm).not.toHaveBeenCalled();
+        expect(getAllOutput()).not.toContain("ignore rules would be added");
+      });
     });
   });
 });

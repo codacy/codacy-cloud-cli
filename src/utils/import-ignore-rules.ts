@@ -3,6 +3,7 @@ import pluralize from "pluralize";
 import type ora from "ora";
 import { CodacyConfig } from "../types/codacy-config";
 import { Tool } from "../api/client/models/Tool";
+import { IgnoreRule } from "../api/client/models/IgnoreRule";
 import { IgnoreRuleType } from "../api/client/models/IgnoreRuleType";
 import { NewIgnoreRuleSource } from "../api/client/models/NewIgnoreRuleSource";
 import { ApiError } from "../api/client/core/ApiError";
@@ -13,6 +14,9 @@ import { createTable } from "./output";
 import { sanitizeText } from "./sanitize";
 
 export const MAX_RULES_PER_REQUEST = 100;
+
+// The reason `--source autoconfig` writes. A stored autoconfig rule with it was added by auto-configuration.
+export const AUTOCONFIG_REASON = "Auto-configuration";
 
 export interface PlannedRule {
   path: string;
@@ -25,14 +29,30 @@ export interface PlannedRule {
 export interface SkippedRule {
   pattern: string;
   toolNames: string[];
-  error: "InvalidPattern" | "LimitReached" | "UnknownTool" | "LeadingSlash";
+  error: "InvalidPattern" | "LimitReached" | "UnknownTool" | "LeadingSlash" | "AlreadyIgnored";
   message: string;
+}
+
+// A rule stored on Codacy, as printed: the pattern, its tools and who added it.
+export interface StoredRuleLine {
+  pattern: string;
+  toolNames: string[];
+  addedBy: string;
 }
 
 export interface IgnoreRulesPlan {
   planned: PlannedRule[];
   skipped: SkippedRule[];
   coveredByDefaults: string[];
+  // Planned rules whose tools a stored rule already covers, with the stored rule's tools.
+  onCodacy?: StoredRuleLine[];
+  // Rules auto-configuration added before that this import doesn't plan (--source autoconfig only).
+  otherAutoconfig?: StoredRuleLine[];
+}
+
+export interface StoredIgnoreRules {
+  hasCodacyConfigurationFile: boolean;
+  rules: IgnoreRule[];
 }
 
 export interface IgnoreRulesOutcome {
@@ -213,6 +233,95 @@ export function planIgnoreRules(config: CodacyConfig, allTools: Tool[]): IgnoreR
   };
 }
 
+// Every stored rule of the repository, all pages, without the Codacy defaults.
+export async function fetchStoredIgnoreRules(
+  provider: string,
+  organization: string,
+  repository: string,
+): Promise<StoredIgnoreRules> {
+  const rules: IgnoreRule[] = [];
+  let hasCodacyConfigurationFile = false;
+  let cursor: string | undefined;
+  do {
+    const response = await RepositoryService.listRepositoryIgnoreRules(
+      provider,
+      organization,
+      repository,
+      cursor,
+      100,
+    );
+    hasCodacyConfigurationFile = response.hasCodacyConfigurationFile;
+    rules.push(...response.data.filter((r) => r.source !== "default"));
+    cursor = response.pagination?.cursor;
+  } while (cursor);
+  return { hasCodacyConfigurationFile, rules };
+}
+
+function addedBy(rule: IgnoreRule): string {
+  if (rule.source !== "autoconfig") return "user";
+  return rule.reason === AUTOCONFIG_REASON ? "auto-configuration" : "autoconfig (other)";
+}
+
+const isFromAutoconfig = (rule: IgnoreRule) =>
+  rule.source === "autoconfig" && rule.reason === AUTOCONFIG_REASON;
+
+// Classifies the planned rules against the stored ones, keyed on (path, type) as the API does:
+// covered rules are not sent, and a rule whose path has a rule for other tools is not imported.
+export function applyStoredRules(
+  plan: IgnoreRulesPlan,
+  stored: IgnoreRule[],
+  allTools: Tool[],
+  options: { listOtherAutoconfig: boolean },
+): IgnoreRulesPlan {
+  const names = new Map(allTools.map((t) => [t.uuid, t.name]));
+  const toolNames = (uuids: string[]) => uuids.map((u) => names.get(u) ?? u);
+  const byKey = new Map(stored.map((r) => [ruleKey(r), r]));
+  const planned: PlannedRule[] = [];
+  const skipped = [...plan.skipped];
+  const onCodacy: StoredRuleLine[] = [];
+
+  for (const rule of plan.planned) {
+    const existing = byKey.get(ruleKey(rule));
+    if (!existing) {
+      planned.push(rule);
+      continue;
+    }
+    // Empty tools means every tool. null: the rule is for every tool and the stored one isn't.
+    const uncovered =
+      existing.tools.length === 0
+        ? []
+        : rule.tools.length === 0
+          ? null
+          : rule.toolNames.filter((_, i) => !existing.tools.includes(rule.tools[i]));
+    if (uncovered !== null && uncovered.length === 0) {
+      onCodacy.push({ pattern: rule.source, toolNames: toolNames(existing.tools), addedBy: addedBy(existing) });
+      continue;
+    }
+    const fix =
+      uncovered === null
+        ? "Make that rule apply to every tool on Codacy."
+        : `Add the ${pluralize("tool", uncovered.length)} to that rule on Codacy.`;
+    skipped.push({
+      pattern: rule.source,
+      toolNames: uncovered ?? [],
+      error: "AlreadyIgnored",
+      message: `This path already has a rule for ${toolNames(existing.tools).join(", ")}. ${fix}`,
+    });
+  }
+
+  const listed = new Set([
+    ...plan.planned.map(ruleKey),
+    ...plan.coveredByDefaults.map((p) => ruleKey(toRule(p))),
+  ]);
+  const otherAutoconfig = options.listOtherAutoconfig
+    ? stored
+        .filter((r) => isFromAutoconfig(r) && !listed.has(ruleKey(r)))
+        .map((r) => ({ pattern: r.path, toolNames: toolNames(r.tools), addedBy: "auto-configuration" }))
+    : [];
+
+  return { ...plan, planned, skipped, onCodacy, otherAutoconfig };
+}
+
 export async function sendIgnoreRules(
   provider: string,
   organization: string,
@@ -309,12 +418,25 @@ export function printIgnoreRulesOutcome(
           : "";
   const summary = `${added} ignore ${pluralize("rule", added)} ${options.dryRun ? "would be added" : "added"}${split}.`;
   console.log(!options.dryRun && added > 0 ? `${ansis.green("✓")} ${summary}` : summary);
+  printRows(outcome.added.map((r) => [r.source, toolList(r.toolNames)]));
 
-  if (outcome.alreadyExists.length > 0) {
-    console.log(ansis.dim(`${outcome.alreadyExists.length} already on Codacy.`));
+  // A rule stored since the list call comes back from the API as AlreadyExists, with no tools or author.
+  const onCodacy = [
+    ...(plan.onCodacy ?? []).map((r) => [r.pattern, toolList(r.toolNames), `added by ${r.addedBy}`]),
+    ...outcome.alreadyExists.map((r) => [r.source, "unknown tools", "added by unknown"]),
+  ];
+  if (onCodacy.length > 0) {
+    console.log(ansis.dim(`${onCodacy.length} already on Codacy.`));
+    printRows(onCodacy, ansis.dim);
   }
   if (plan.coveredByDefaults.length > 0) {
     console.log(ansis.dim(`${plan.coveredByDefaults.length} already ignored by Codacy's defaults.`));
+    printRows(plan.coveredByDefaults.map((p) => [p]), ansis.dim);
+  }
+  const other = plan.otherAutoconfig ?? [];
+  if (other.length > 0) {
+    console.log(`${other.length} other ignore ${pluralize("rule", other.length)} from auto-configuration:`);
+    printRows(other.map((r) => [r.pattern, toolList(r.toolNames)]));
   }
 
   const notImported = [...plan.skipped, ...outcome.refused];
@@ -331,4 +453,14 @@ export function printIgnoreRulesOutcome(
     ]);
   }
   console.log(table.toString());
+}
+
+const toolList = (names: string[]) => (names.length === 0 ? "every tool" : names.join(", "));
+
+// One rule per line, indented, columns aligned.
+function printRows(rows: string[][], style: (text: string) => string = (text) => text): void {
+  if (rows.length === 0) return;
+  const table = createTable({ style: { "padding-left": 2, "padding-right": 0, head: [] } });
+  table.push(...rows.map((row) => row.map((cell) => sanitizeText(cell))));
+  for (const line of table.toString().split("\n")) console.log(style(line.trimEnd()));
 }

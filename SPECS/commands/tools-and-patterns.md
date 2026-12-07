@@ -65,20 +65,35 @@ Code in `src/utils/import-ignore-rules.ts`.
 - The CLI skips two kinds of pattern itself. Patterns of a tool that isn't on Codacy, and patterns with a leading `/`,
   which the API would strip (so `/vendor/**` would ignore the root `vendor` folder in the cloud) while the Analysis CLI
   matches nothing for them.
+- Before it sends anything, the import reads the stored rules once (`listRepositoryIgnoreRules`, every page, defaults
+  left out) and compares each planned rule with the stored rule of the same path and type, the API's key. A stored rule
+  for every tool, or for all the planned tools, covers it: it isn't sent and counts as already on Codacy. Otherwise it
+  isn't sent either, and is listed as not imported with the tools left out and the stored rule's tools (code
+  `AlreadyIgnored`), because the API would refuse it as `AlreadyExists` whatever its tools. A failed read stops the
+  import with an error before any change. With a configuration file the stored rules are inactive, so they aren't
+  compared and the 409 below decides.
 - Everything else is judged by the API. The preview sends every batch with `dryRun=true` and prints how many rules
   would be added, how many are already on Codacy, and a table of every pattern that won't be imported with its reason.
   The import prints the same after the real request.
+- Under each count it prints one indented line per rule, columns aligned: the pattern and its tools ("every tool" or
+  names) for the added rules; the pattern, the stored rule's tools and who added it for the rules already on Codacy
+  (`user`, `auto-configuration` for source `autoconfig` with reason "Auto-configuration", `autoconfig (other)` for
+  any other autoconfig reason, `unknown` for a rule the API reports as `AlreadyExists`); each pattern the defaults
+  cover. With `--source autoconfig` it also lists the stored auto-configuration rules this import doesn't plan, under
+  "N other ignore rules from auto-configuration:", and reads them even for a config without `exclude`.
 - A dry run checks each batch against the stored rules only, so with more than 100 patterns a limit can show up one
   batch late.
 - A 409 means the repository has a Codacy configuration file, which decides the ignores. The rules step stops with one
   yellow line and the tools are still imported.
 - A batch that fails otherwise counts as an import error, and the next batch is still sent.
 - The import only adds. It never deletes a cloud rule the config doesn't list, and never changes the tools of an
-  existing rule (that comes back as already on Codacy).
-- A config without `exclude` makes no ignore rules call and prints nothing about them.
+  existing rule.
+- A config without `exclude` makes no ignore rules call and prints nothing about them, except with `--source
+  autoconfig`, which reads the stored rules to list the earlier auto-configuration ones.
 
-API: [`addRepositoryIgnoreRules`](https://api.codacy.com/api/api-docs#addrepositoryignorerules), with `dryRun` for the
-preview.
+API: [`listRepositoryIgnoreRules`](https://api.codacy.com/api/api-docs#listrepositoryignorerules) for the stored
+rules, and [`addRepositoryIgnoreRules`](https://api.codacy.com/api/api-docs#addrepositoryignorerules), with `dryRun`
+for the preview.
 
 ## Tests
 

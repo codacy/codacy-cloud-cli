@@ -25,6 +25,9 @@ import {
   ImportFailure,
 } from "../utils/import-config";
 import {
+  AUTOCONFIG_REASON,
+  applyStoredRules,
+  fetchStoredIgnoreRules,
   IgnoreRulesOutcome,
   planIgnoreRules,
   printIgnoreRulesOutcome,
@@ -232,23 +235,37 @@ Examples:
             canUnlinkStandards: auth.kind === "account-token",
           });
 
-          const ignorePlan = planIgnoreRules(config, allTools);
+          const configPlan = planIgnoreRules(config, allTools);
           const source: NewIgnoreRuleSource = opts.source ?? "user";
           const rulesOrigin = {
             source,
             reason:
               source === "autoconfig"
-                ? "Auto-configuration"
+                ? AUTOCONFIG_REASON
                 : `Imported from ${path.basename(resolvedPath)}`,
           };
+          const hasExcludes =
+            configPlan.planned.length > 0 ||
+            configPlan.skipped.length > 0 ||
+            configPlan.coveredByDefaults.length > 0;
+          // Read the stored rules once, before anything is sent, and leave out what they cover.
+          // With a configuration file the stored rules are inactive, so the 409 path below decides.
+          let ignorePlan = configPlan;
+          if (hasExcludes || source === "autoconfig") {
+            const listSpinner = ora("Reading ignore rules...").start();
+            const stored = await fetchStoredIgnoreRules(provider, organization, repository);
+            listSpinner.stop();
+            if (!stored.hasCodacyConfigurationFile) {
+              ignorePlan = applyStoredRules(configPlan, stored.rules, allTools, {
+                listOtherAutoconfig: source === "autoconfig",
+              });
+            }
+          }
+          const hasOtherAutoconfig = (ignorePlan.otherAutoconfig ?? []).length > 0;
           const printRules = (outcome: IgnoreRulesOutcome, dryRun: boolean) =>
             printIgnoreRulesOutcome(ignorePlan, outcome, { dryRun, repository, configPath });
           let rulesPreview: IgnoreRulesOutcome | undefined;
-          if (
-            ignorePlan.planned.length > 0 ||
-            ignorePlan.skipped.length > 0 ||
-            ignorePlan.coveredByDefaults.length > 0
-          ) {
+          if (hasExcludes || hasOtherAutoconfig) {
             const rulesSpinner = ora("Checking ignore rules...").start();
             rulesPreview = await sendIgnoreRules(
               provider,
@@ -314,7 +331,10 @@ Examples:
           }
 
           let rulesErrors: ImportFailure[] = [];
-          if (ignorePlan.planned.length > 0 && !rulesPreview?.configurationFile) {
+          if (
+            (configPlan.planned.length > 0 || hasOtherAutoconfig) &&
+            !rulesPreview?.configurationFile
+          ) {
             const rulesSpinner = ora("Adding ignore rules...").start();
             const rulesOutcome = await sendIgnoreRules(
               provider,
