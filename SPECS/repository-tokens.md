@@ -84,7 +84,7 @@ else it is rejected as if no token had been sent.
 | `getRepository` | GET | — |
 | `listIgnoredFiles` | GET | — |
 | `searchAiInventoryCategories` | POST | — |
-| `listRepositoryIgnoreRules` | GET | — |
+| `listRepositoryIgnoreRules` | GET | `tools --import` |
 | `listRepositoryIgnoreRuleTools` | GET | — |
 | `updateRepositoryIgnoreRule` | PATCH | — |
 | `deleteRepositoryIgnoreRules` | POST | — |
