@@ -48,6 +48,8 @@ export interface IgnoreRulesPlan {
   onCodacy?: StoredRuleLine[];
   // Rules auto-configuration added before that this import doesn't plan (--source autoconfig only).
   otherAutoconfig?: StoredRuleLine[];
+  // Planned rules that a broader `<dir>/**` rule covers, so they are not sent.
+  coveredByBroader?: { pattern: string; toolNames: string[]; by: string }[];
 }
 
 export interface StoredIgnoreRules {
@@ -62,6 +64,20 @@ export interface IgnoreRulesOutcome {
   errors: ImportFailure[];
   configurationFile: boolean;
 }
+
+// The JSON that --ignore-rules-report writes: the same outcome the text prints.
+export interface IgnoreRulesReport {
+  dryRun: boolean;
+  configurationFile: boolean;
+  wouldAdd: { path: string; tools: string[] }[];
+  pathChanges: { path: string; tools: string[]; reason?: string }[];
+  conflicts: { toolName: string; conflict: string; paths: string[]; reason: string }[];
+  fixable: { pattern: string; tools: string[]; reason: string }[];
+}
+
+export const EARLIER_AUTOCONFIG_REASON = "Added by an earlier auto-configuration run.";
+export const CONFIGURATION_FILE_REASON =
+  "Codacy reads ignores from the .codacy.yaml configuration file. Add the paths to exclude_paths in .codacy.yaml.";
 
 const GLOB_SPECIAL = /[*?[\]{}()]/;
 
@@ -322,6 +338,102 @@ export function applyStoredRules(
   return { ...plan, planned, skipped, onCodacy, otherAutoconfig };
 }
 
+const covers = (broader: Pick<IgnoreRule, "path" | "type" | "tools">, rule: PlannedRule) => {
+  const dir = broader.path.slice(0, -"/**".length);
+  return (
+    broader.type === "glob" &&
+    broader.path.endsWith("/**") &&
+    dir !== "" &&
+    !GLOB_SPECIAL.test(dir) &&
+    !dir.includes("\\") &&
+    rule.path !== broader.path &&
+    rule.path.startsWith(`${dir}/`) &&
+    (broader.tools.length === 0 ||
+      (rule.tools.length > 0 && rule.tools.every((t) => broader.tools.includes(t))))
+  );
+};
+
+// A1: a planned rule that a broader `<dir>/**` rule covers for all its tools is not sent.
+export function leaveOutCovered(
+  plan: IgnoreRulesPlan,
+  broader: Pick<IgnoreRule, "path" | "type" | "tools">[],
+): IgnoreRulesPlan {
+  const planned: PlannedRule[] = [];
+  const coveredByBroader = [...(plan.coveredByBroader ?? [])];
+  for (const rule of plan.planned) {
+    const by = broader.find((b) => covers(b, rule));
+    if (by) coveredByBroader.push({ pattern: rule.source, toolNames: rule.toolNames, by: by.path });
+    else planned.push(rule);
+  }
+  return { ...plan, planned, coveredByBroader };
+}
+
+// Drops from an outcome the rules the plan no longer sends.
+export function keepPlanned(outcome: IgnoreRulesOutcome, plan: IgnoreRulesPlan): IgnoreRulesOutcome {
+  const sources = new Set(plan.planned.map((r) => r.source));
+  return {
+    ...outcome,
+    added: outcome.added.filter((r) => sources.has(r.source)),
+    alreadyExists: outcome.alreadyExists.filter((r) => sources.has(r.source)),
+    refused: outcome.refused.filter((r) => sources.has(r.pattern)),
+  };
+}
+
+export const noIgnoreRulesOutcome = (): IgnoreRulesOutcome => ({
+  added: [],
+  alreadyExists: [],
+  refused: [],
+  errors: [],
+  configurationFile: false,
+});
+
+export function ignoreRulesReport(
+  plan: IgnoreRulesPlan,
+  outcome: IgnoreRulesOutcome,
+  dryRun: boolean,
+): IgnoreRulesReport {
+  const rule = (path: string, toolNames: string[]) => ({ path, tools: toolNames });
+  const conflicts = new Map<string, IgnoreRulesReport["conflicts"][number]>();
+  const conflict = (kind: string, toolNames: string[], path: string, reason: string) => {
+    for (const toolName of toolNames.length === 0 ? [""] : toolNames) {
+      const key = `${kind}\0${toolName}\0${reason}`;
+      const item = conflicts.get(key) ?? { toolName, conflict: kind, paths: [], reason };
+      conflicts.set(key, item);
+      if (!item.paths.includes(path)) item.paths.push(path);
+    }
+  };
+  if (outcome.configurationFile) {
+    for (const r of plan.planned) conflict("ConfigurationFile", r.toolNames, r.source, CONFIGURATION_FILE_REASON);
+  }
+  const fixable: IgnoreRulesReport["fixable"] = [];
+  for (const s of [...plan.skipped, ...outcome.refused]) {
+    if (s.error === "UnknownTool" || s.error === "LeadingSlash") {
+      fixable.push({ pattern: s.pattern, tools: s.toolNames, reason: s.message });
+    } else {
+      conflict(s.error === "AlreadyIgnored" ? "AlreadyExists" : s.error, s.toolNames, s.pattern, s.message || s.error);
+    }
+  }
+  return {
+    dryRun,
+    configurationFile: outcome.configurationFile,
+    wouldAdd: dryRun ? outcome.added.map((r) => rule(r.source, r.toolNames)) : [],
+    pathChanges: outcome.configurationFile
+      ? []
+      : [
+          ...(dryRun ? [] : outcome.added.map((r) => rule(r.source, r.toolNames))),
+          ...(plan.onCodacy ?? [])
+            .filter((r) => r.addedBy === "auto-configuration")
+            .map((r) => rule(r.pattern, r.toolNames)),
+          ...(plan.otherAutoconfig ?? []).map((r) => ({
+            ...rule(r.pattern, r.toolNames),
+            reason: EARLIER_AUTOCONFIG_REASON,
+          })),
+        ],
+    conflicts: [...conflicts.values()],
+    fixable,
+  };
+}
+
 export async function sendIgnoreRules(
   provider: string,
   organization: string,
@@ -330,13 +442,7 @@ export async function sendIgnoreRules(
   origin: { source: NewIgnoreRuleSource; reason: string },
   options: { dryRun: boolean; spinner?: ReturnType<typeof ora> },
 ): Promise<IgnoreRulesOutcome> {
-  const outcome: IgnoreRulesOutcome = {
-    added: [],
-    alreadyExists: [],
-    refused: [],
-    errors: [],
-    configurationFile: false,
-  };
+  const outcome = noIgnoreRulesOutcome();
   const batches = chunk(planned, MAX_RULES_PER_REQUEST);
   for (const [index, batch] of batches.entries()) {
     if (options.spinner) {
@@ -402,36 +508,17 @@ export function printIgnoreRulesOutcome(
           `${options.dryRun ? "won't be" : "were not"} imported.`,
       ),
     );
-    return;
-  }
-
-  const added = outcome.added.length;
-  const forEveryTool = outcome.added.filter((r) => r.tools.length === 0).length;
-  const forSomeTools = added - forEveryTool;
-  const split =
-    forEveryTool > 0 && forSomeTools > 0
-      ? `, ${forEveryTool} for every tool and ${forSomeTools} for specific tools`
-      : forSomeTools > 0
-        ? " for specific tools"
-        : added > 0
-          ? " for every tool"
-          : "";
-  const summary = `${added} ignore ${pluralize("rule", added)} ${options.dryRun ? "would be added" : "added"}${split}.`;
-  console.log(!options.dryRun && added > 0 ? `${ansis.green("✓")} ${summary}` : summary);
-  printRows(outcome.added.map((r) => [r.source, toolList(r.toolNames)]));
-
-  // A rule stored since the list call comes back from the API as AlreadyExists, with no tools or author.
-  const onCodacy = [
-    ...(plan.onCodacy ?? []).map((r) => [r.pattern, toolList(r.toolNames), `added by ${r.addedBy}`]),
-    ...outcome.alreadyExists.map((r) => [r.source, "unknown tools", "added by unknown"]),
-  ];
-  if (onCodacy.length > 0) {
-    console.log(ansis.dim(`${onCodacy.length} already on Codacy.`));
-    printRows(onCodacy, ansis.dim);
+  } else {
+    printAddedAndOnCodacy(plan, outcome, options.dryRun);
   }
   if (plan.coveredByDefaults.length > 0) {
     console.log(ansis.dim(`${plan.coveredByDefaults.length} already ignored by Codacy's defaults.`));
     printRows(plan.coveredByDefaults.map((p) => [p]), ansis.dim);
+  }
+  const covered = plan.coveredByBroader ?? [];
+  if (covered.length > 0) {
+    console.log(ansis.dim(`${covered.length} already covered by a broader rule.`));
+    printRows(covered.map((r) => [r.pattern, toolList(r.toolNames), `covered by ${r.by}`]), ansis.dim);
   }
   const other = plan.otherAutoconfig ?? [];
   if (other.length > 0) {
@@ -453,6 +540,33 @@ export function printIgnoreRulesOutcome(
     ]);
   }
   console.log(table.toString());
+}
+
+function printAddedAndOnCodacy(plan: IgnoreRulesPlan, outcome: IgnoreRulesOutcome, dryRun: boolean): void {
+  const added = outcome.added.length;
+  const forEveryTool = outcome.added.filter((r) => r.tools.length === 0).length;
+  const forSomeTools = added - forEveryTool;
+  const split =
+    forEveryTool > 0 && forSomeTools > 0
+      ? `, ${forEveryTool} for every tool and ${forSomeTools} for specific tools`
+      : forSomeTools > 0
+        ? " for specific tools"
+        : added > 0
+          ? " for every tool"
+          : "";
+  const summary = `${added} ignore ${pluralize("rule", added)} ${dryRun ? "would be added" : "added"}${split}.`;
+  console.log(!dryRun && added > 0 ? `${ansis.green("✓")} ${summary}` : summary);
+  printRows(outcome.added.map((r) => [r.source, toolList(r.toolNames)]));
+
+  // A rule stored since the list call comes back from the API as AlreadyExists, with no tools or author.
+  const onCodacy = [
+    ...(plan.onCodacy ?? []).map((r) => [r.pattern, toolList(r.toolNames), `added by ${r.addedBy}`]),
+    ...outcome.alreadyExists.map((r) => [r.source, "unknown tools", "added by unknown"]),
+  ];
+  if (onCodacy.length > 0) {
+    console.log(ansis.dim(`${onCodacy.length} already on Codacy.`));
+    printRows(onCodacy, ansis.dim);
+  }
 }
 
 const toolList = (names: string[]) => (names.length === 0 ? "every tool" : names.join(", "));

@@ -2,8 +2,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   applyStoredRules,
   AUTOCONFIG_REASON,
+  CONFIGURATION_FILE_REASON,
   coveredByDefaults,
+  EARLIER_AUTOCONFIG_REASON,
   fetchStoredIgnoreRules,
+  ignoreRulesReport,
+  keepPlanned,
+  leaveOutCovered,
+  noIgnoreRulesOutcome,
   planIgnoreRules,
   printIgnoreRulesOutcome,
   sendIgnoreRules,
@@ -548,5 +554,244 @@ describe("printIgnoreRulesOutcome per-path lines", () => {
     const text = (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0] ?? "")).join("\n");
     expect(text).not.toContain("\x1b[2J");
     expect(text).not.toContain("\x1b]52");
+  });
+});
+
+describe("leaveOutCovered", () => {
+  const named = (pattern: string, tools: Tool[] = []): PlannedRule => ({
+    ...toRule(pattern),
+    tools: tools.map((t) => t.uuid),
+    toolNames: tools.map((t) => t.name),
+    source: pattern,
+  });
+  const plan = (...planned: PlannedRule[]): IgnoreRulesPlan => ({ planned, skipped: [], coveredByDefaults: [] });
+
+  it("case 1: a stored user rule dir/** for every tool covers a path under it", () => {
+    const result = leaveOutCovered(plan(named("legacy/old/file.js")), [stored("legacy/**")]);
+    expect(result.planned).toEqual([]);
+    expect(result.coveredByBroader).toEqual([{ pattern: "legacy/old/file.js", toolNames: [], by: "legacy/**" }]);
+  });
+
+  it("case 2: an accepted rule of the same import covers a narrower one, not itself", () => {
+    const wanted = plan(named("bulma-customizer/**"), named("bulma-customizer/index.css"));
+    const result = leaveOutCovered(wanted, wanted.planned);
+    expect(result.planned.map((r) => r.source)).toEqual(["bulma-customizer/**"]);
+    expect(result.coveredByBroader?.map((r) => r.by)).toEqual(["bulma-customizer/**"]);
+  });
+
+  it("case 3: a stored rule for one tool doesn't cover a rule for every tool", () => {
+    const result = leaveOutCovered(plan(named("scripts/x/**")), [stored("scripts/**", ["uuid-eslint"])]);
+    expect(result.planned.map((r) => r.source)).toEqual(["scripts/x/**"]);
+    expect(result.coveredByBroader).toEqual([]);
+  });
+
+  it("case 4: a refused rule covers nothing, so the narrower rule is still sent", () => {
+    const wanted = plan(named("a/**"), named("a/b.js"));
+    const preview = {
+      ...noIgnoreRulesOutcome(),
+      added: [wanted.planned[1]],
+      refused: [{ pattern: "a/**", toolNames: [], error: "LimitReached" as const, message: "Limit of 1000 rules." }],
+    };
+    const result = leaveOutCovered(wanted, preview.added);
+    expect(result.planned.map((r) => r.source)).toEqual(["a/**", "a/b.js"]);
+    expect(keepPlanned(preview, result)).toEqual(preview);
+  });
+
+  it("covers a rule whose tools are all in the broader rule's tools", () => {
+    const result = leaveOutCovered(plan(named("src/gen/**", [eslint])), [stored("src/**", ["uuid-eslint", "uuid-pylint"])]);
+    expect(result.coveredByBroader).toEqual([{ pattern: "src/gen/**", toolNames: ["ESLint"], by: "src/**" }]);
+  });
+
+  it("only takes a literal dir/** as the broader rule", () => {
+    const result = leaveOutCovered(plan(named("src/a/b.js"), named("srcx/b.js")), [
+      stored("**/a/**"),
+      stored("src/*/**"),
+      stored("src/a/*"),
+      stored("src/**"),
+    ]);
+    expect(result.coveredByBroader).toEqual([{ pattern: "src/a/b.js", toolNames: [], by: "src/**" }]);
+    expect(result.planned.map((r) => r.source)).toEqual(["srcx/b.js"]);
+  });
+
+  it("drops the covered rules from the dry-run outcome", () => {
+    const wanted = plan(named("x/**"), named("x/y.js"));
+    const preview = {
+      ...noIgnoreRulesOutcome(),
+      added: [wanted.planned[0]],
+      alreadyExists: [wanted.planned[1]],
+      refused: [{ pattern: "x/y.js", toolNames: [], error: "InvalidPattern" as const, message: "bad" }],
+    };
+    const result = leaveOutCovered(wanted, preview.added);
+    expect(keepPlanned(preview, result)).toEqual({ ...preview, alreadyExists: [], refused: [] });
+  });
+});
+
+describe("ignoreRulesReport", () => {
+  const named = (pattern: string, tools: Tool[] = []): PlannedRule => ({
+    ...toRule(pattern),
+    tools: tools.map((t) => t.uuid),
+    toolNames: tools.map((t) => t.name),
+    source: pattern,
+  });
+  // One row of every text section.
+  const plan: IgnoreRulesPlan = {
+    planned: [named("gen/**"), named("e2e/**", [eslint])],
+    skipped: [
+      { pattern: "/vendor/**", toolNames: [], error: "LeadingSlash", message: "Write vendor/** instead." },
+      { pattern: "x/**", toolNames: ["Ghost"], error: "UnknownTool", message: "Tool Ghost isn't on Codacy." },
+      { pattern: "scripts/**", toolNames: [], error: "AlreadyIgnored", message: "This path already has a rule for ESLint. Make that rule apply to every tool on Codacy." },
+      { pattern: "fixtures/**", toolNames: ["ESLint", "Pylint"], error: "AlreadyIgnored", message: "This path already has a rule for Jest. Add the tools to that rule on Codacy." },
+      { pattern: "spec/**", toolNames: ["ESLint"], error: "AlreadyIgnored", message: "This path already has a rule for Jest. Add the tools to that rule on Codacy." },
+    ],
+    coveredByDefaults: ["node_modules/**"],
+    onCodacy: [
+      { pattern: "legacy/**", toolNames: [], addedBy: "auto-configuration" },
+      { pattern: "docs/**", toolNames: [], addedBy: "user" },
+      { pattern: "tmp/**", toolNames: [], addedBy: "autoconfig (other)" },
+    ],
+    otherAutoconfig: [{ pattern: "old/**", toolNames: ["ESLint"], addedBy: "auto-configuration" }],
+    coveredByBroader: [{ pattern: "legacy/a.js", toolNames: [], by: "legacy/**" }],
+  };
+  const outcome = {
+    ...noIgnoreRulesOutcome(),
+    added: [named("gen/**")],
+    alreadyExists: [named("raced/**")],
+    refused: [{ pattern: "e2e/**", toolNames: ["ESLint"], error: "LimitReached" as const, message: "Limit reached." }],
+  };
+
+  it("maps every text section in or out of pathChanges in a real run", () => {
+    const report = ignoreRulesReport(plan, outcome, false);
+    expect(report.dryRun).toBe(false);
+    expect(report.configurationFile).toBe(false);
+    expect(report.wouldAdd).toEqual([]);
+    expect(report.pathChanges).toEqual([
+      { path: "gen/**", tools: [] },
+      { path: "legacy/**", tools: [] },
+      { path: "old/**", tools: ["ESLint"], reason: EARLIER_AUTOCONFIG_REASON },
+    ]);
+    expect(EARLIER_AUTOCONFIG_REASON).toBe("Added by an earlier auto-configuration run.");
+  });
+
+  it("puts the rules a dry run would add in wouldAdd, and only stored rules in pathChanges", () => {
+    const report = ignoreRulesReport(plan, outcome, true);
+    expect(report.dryRun).toBe(true);
+    expect(report.wouldAdd).toEqual([{ path: "gen/**", tools: [] }]);
+    expect(report.pathChanges.map((r) => r.path)).toEqual(["legacy/**", "old/**"]);
+  });
+
+  it("groups conflicts per conflict, tool and reason, with \"\" for every tool and a row counted per tool", () => {
+    expect(ignoreRulesReport(plan, outcome, false).conflicts).toEqual([
+      {
+        toolName: "",
+        conflict: "AlreadyExists",
+        paths: ["scripts/**"],
+        reason: "This path already has a rule for ESLint. Make that rule apply to every tool on Codacy.",
+      },
+      {
+        toolName: "ESLint",
+        conflict: "AlreadyExists",
+        paths: ["fixtures/**", "spec/**"],
+        reason: "This path already has a rule for Jest. Add the tools to that rule on Codacy.",
+      },
+      {
+        toolName: "Pylint",
+        conflict: "AlreadyExists",
+        paths: ["fixtures/**"],
+        reason: "This path already has a rule for Jest. Add the tools to that rule on Codacy.",
+      },
+      { toolName: "ESLint", conflict: "LimitReached", paths: ["e2e/**"], reason: "Limit reached." },
+    ]);
+  });
+
+  it("lists a leading / and a tool that isn't on Codacy as fixable, not as conflicts", () => {
+    expect(ignoreRulesReport(plan, outcome, false).fixable).toEqual([
+      { pattern: "/vendor/**", tools: [], reason: "Write vendor/** instead." },
+      { pattern: "x/**", tools: ["Ghost"], reason: "Tool Ghost isn't on Codacy." },
+    ]);
+  });
+
+  it("gives an invalid pattern its error as the reason when Codacy sends no message", () => {
+    const refused = [{ pattern: "a[", toolNames: [], error: "InvalidPattern" as const, message: "" }];
+    expect(ignoreRulesReport({ planned: [], skipped: [], coveredByDefaults: [] }, { ...noIgnoreRulesOutcome(), refused }, true).conflicts).toEqual([
+      { toolName: "", conflict: "InvalidPattern", paths: ["a["], reason: "InvalidPattern" },
+    ]);
+  });
+
+  it("lists every planned path as a ConfigurationFile conflict when the repository has a .codacy.yaml", () => {
+    const report = ignoreRulesReport(
+      {
+        planned: [named("gen/**"), named("e2e/**", [eslint, pylint]), named("spec/**", [eslint])],
+        skipped: plan.skipped.slice(0, 1),
+        coveredByDefaults: ["dist/**"],
+      },
+      { ...noIgnoreRulesOutcome(), configurationFile: true },
+      false,
+    );
+    expect(report).toEqual({
+      dryRun: false,
+      configurationFile: true,
+      wouldAdd: [],
+      pathChanges: [],
+      conflicts: [
+        { toolName: "", conflict: "ConfigurationFile", paths: ["gen/**"], reason: CONFIGURATION_FILE_REASON },
+        { toolName: "ESLint", conflict: "ConfigurationFile", paths: ["e2e/**", "spec/**"], reason: CONFIGURATION_FILE_REASON },
+        { toolName: "Pylint", conflict: "ConfigurationFile", paths: ["e2e/**"], reason: CONFIGURATION_FILE_REASON },
+      ],
+      fixable: [{ pattern: "/vendor/**", tools: [], reason: "Write vendor/** instead." }],
+    });
+  });
+});
+
+describe("printIgnoreRulesOutcome new sections", () => {
+  const plain = () =>
+    (console.log as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => String(c[0] ?? ""))
+      .join("\n")
+      .replace(/\x1b\[[0-9;]*m/g, "");
+
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {}).mockClear();
+  });
+
+  it("prints one line per rule a broader rule covers", () => {
+    printIgnoreRulesOutcome(
+      {
+        planned: [],
+        skipped: [],
+        coveredByDefaults: [],
+        coveredByBroader: [
+          { pattern: "legacy/old/file.js", toolNames: [], by: "legacy/**" },
+          { pattern: "src/gen/**", toolNames: ["ESLint"], by: "src/**" },
+        ],
+      },
+      noIgnoreRulesOutcome(),
+      { dryRun: true, repository: "repo", configPath: "c.json" },
+    );
+    expect(plain()).toBe(
+      [
+        "",
+        "0 ignore rules would be added.",
+        "2 already covered by a broader rule.",
+        "  legacy/old/file.js   every tool   covered by legacy/**",
+        "  src/gen/**           ESLint       covered by src/**",
+      ].join("\n"),
+    );
+  });
+
+  it("still prints the default-covered and skipped patterns for a repository with a configuration file", () => {
+    printIgnoreRulesOutcome(
+      {
+        planned: [rule("a/**")],
+        skipped: [{ pattern: "/vendor/**", toolNames: [], error: "LeadingSlash", message: "Write vendor/** instead." }],
+        coveredByDefaults: ["dist/**"],
+      },
+      { ...noIgnoreRulesOutcome(), configurationFile: true },
+      { dryRun: true, repository: "repo", configPath: "c.json" },
+    );
+    const text = plain();
+    expect(text).toContain("The 1 exclude pattern in c.json won't be imported.");
+    expect(text).toContain("1 already ignored by Codacy's defaults.\n  dist/**");
+    expect(text).toContain("1 exclude pattern won't be imported:");
+    expect(text).not.toContain("would be added");
   });
 });

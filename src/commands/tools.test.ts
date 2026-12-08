@@ -905,6 +905,173 @@ describe("tools command", () => {
       expect(getAllOutput()).toContain("2 ignore rules added");
     });
 
+    describe("--ignore-rules-report", () => {
+      const reportPath = "/tmp/test-ignore-rules-report.json";
+      const readReport = () => JSON.parse(fs.readFileSync(reportPath, "utf8"));
+      const run = (...args: string[]) =>
+        createProgram().parseAsync([
+          "node", "test", "tools", "gh", "test-org", "test-repo",
+          "--import", tmpConfigPath, "--ignore-rules-report", reportPath, ...args,
+        ]);
+      const conflict409 = () =>
+        new ApiError(
+          { method: "POST", url: "/ignore-rules" } as any,
+          { url: "/ignore-rules", ok: false, status: 409, statusText: "Conflict", body: {} },
+          "Conflict",
+        );
+
+      beforeEach(() => {
+        if (fs.existsSync(reportPath)) fs.unlinkSync(reportPath);
+      });
+      afterEach(() => {
+        if (fs.existsSync(reportPath)) fs.unlinkSync(reportPath);
+      });
+
+      it("writes the dry run's rules to wouldAdd", async () => {
+        await run("--dry-run");
+
+        expect(readReport()).toEqual({
+          dryRun: true,
+          configurationFile: false,
+          wouldAdd: [
+            { path: "src/generated/**", tools: [] },
+            { path: "**/__tests__/**", tools: ["ESLint"] },
+          ],
+          pathChanges: [],
+          conflicts: [],
+          fixable: [
+            {
+              pattern: "/vendor/**",
+              tools: [],
+              reason: "A leading / matches nothing in the Codacy Analysis CLI. Write vendor/** instead.",
+            },
+          ],
+        });
+      });
+
+      it("writes the real run's added rules to pathChanges, from the real request", async () => {
+        vi.mocked(RepositoryService.addRepositoryIgnoreRules)
+          .mockResolvedValueOnce({ successful: [], failed: [] })
+          .mockResolvedValueOnce({
+            successful: [],
+            failed: [{ path: "**/__tests__/**", type: "glob", error: "LimitReached", message: "Limit of 1000 rules." }],
+          });
+
+        await run("-y");
+
+        const report = readReport();
+        expect(report.dryRun).toBe(false);
+        expect(report.wouldAdd).toEqual([]);
+        expect(report.pathChanges).toEqual([{ path: "src/generated/**", tools: [] }]);
+        expect(report.conflicts).toEqual([
+          { toolName: "ESLint", conflict: "LimitReached", paths: ["**/__tests__/**"], reason: "Limit of 1000 rules." },
+        ]);
+      });
+
+      it("writes the file when the tool import has errors", async () => {
+        vi.mocked(AnalysisService.configureTool).mockRejectedValue(new Error("Conflict"));
+
+        await run("-y");
+
+        expect(getAllOutput()).toContain("Import completed with");
+        expect(readReport().pathChanges).toEqual([
+          { path: "src/generated/**", tools: [] },
+          { path: "**/__tests__/**", tools: ["ESLint"] },
+        ]);
+      });
+
+      it("lists the paths as ConfigurationFile conflicts for a repository with a .codacy.yaml", async () => {
+        vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockRejectedValue(conflict409());
+
+        await run("-y");
+
+        expect(addCalls()).toHaveLength(1);
+        const report = readReport();
+        expect(report.configurationFile).toBe(true);
+        expect(report.pathChanges).toEqual([]);
+        expect(report.conflicts.map((c: any) => [c.toolName, c.conflict, c.paths])).toEqual([
+          ["", "ConfigurationFile", ["src/generated/**"]],
+          ["ESLint", "ConfigurationFile", ["**/__tests__/**"]],
+        ]);
+        expect(report.fixable.map((f: any) => f.pattern)).toEqual(["/vendor/**"]);
+      });
+
+      it("writes an empty report for a config without exclude", async () => {
+        fs.writeFileSync(tmpConfigPath, JSON.stringify({ version: 1, tools: [{ toolId: "ESLint", patterns: [] }] }));
+
+        await run("-y");
+
+        expect(readReport()).toEqual({
+          dryRun: false,
+          configurationFile: false,
+          wouldAdd: [],
+          pathChanges: [],
+          conflicts: [],
+          fixable: [],
+        });
+      });
+
+      it("refuses --ignore-rules-report without --import", async () => {
+        vi.spyOn(process, "exit").mockImplementation(() => {
+          throw new Error("process.exit called");
+        });
+
+        await expect(
+          createProgram().parseAsync([
+            "node", "test", "tools", "gh", "test-org", "test-repo", "--ignore-rules-report", reportPath,
+          ]),
+        ).rejects.toThrow("process.exit called");
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining("--ignore-rules-report only applies to --import."),
+        );
+        expect(fs.existsSync(reportPath)).toBe(false);
+      });
+
+      it("case 2: adds only the broader rule of the same import, and prints the covered one", async () => {
+        fs.writeFileSync(
+          tmpConfigPath,
+          JSON.stringify({ version: 1, exclude: ["bulma-customizer/**", "bulma-customizer/index.css"], tools: [] }),
+        );
+
+        await run("-y");
+
+        expect(addCalls()[0][3].rules.map((r) => r.path)).toEqual(["bulma-customizer/**", "bulma-customizer/index.css"]);
+        expect(addCalls()[1][3].rules.map((r) => r.path)).toEqual(["bulma-customizer/**"]);
+        const output = getAllOutput().replace(/\x1b\[[0-9;]*m/g, "");
+        expect(output).toContain(
+          "1 already covered by a broader rule.\n  bulma-customizer/index.css   every tool   covered by bulma-customizer/**",
+        );
+        expect(readReport().pathChanges).toEqual([{ path: "bulma-customizer/**", tools: [] }]);
+      });
+
+      it("case 4: still sends a path when the broader rule of the same import is refused", async () => {
+        fs.writeFileSync(tmpConfigPath, JSON.stringify({ version: 1, exclude: ["a/**", "a/b.js"], tools: [] }));
+        vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+          successful: [],
+          failed: [{ path: "a/**", type: "glob", error: "LimitReached", message: "Limit of 1000 rules." }],
+        });
+
+        await run("-y");
+
+        expect(addCalls()[1][3].rules.map((r) => r.path)).toEqual(["a/**", "a/b.js"]);
+        expect(getAllOutput()).not.toContain("covered by a broader rule");
+        expect(readReport().pathChanges).toEqual([{ path: "a/b.js", tools: [] }]);
+      });
+
+      it("case 1: sends no rule for a path a stored rule covers", async () => {
+        fs.writeFileSync(tmpConfigPath, JSON.stringify({ version: 1, exclude: ["legacy/old/file.js"], tools: [] }));
+        vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockResolvedValue({
+          hasCodacyConfigurationFile: false,
+          data: [{ path: "legacy/**", type: "glob", tools: [], source: "user" }],
+        } as any);
+
+        await run("--dry-run");
+
+        expect(RepositoryService.addRepositoryIgnoreRules).not.toHaveBeenCalled();
+        expect(readReport()).toMatchObject({ wouldAdd: [], pathChanges: [], conflicts: [] });
+      });
+    });
+
     describe("against the stored rules", () => {
       const semgrepTool = { ...eslintTool, uuid: "uuid-semgrep", name: "Semgrep", shortName: "semgrep", prefix: "Semgrep_" };
       const listCalls = () => vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls;

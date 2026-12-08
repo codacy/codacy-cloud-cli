@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import * as path from "path";
 import { Command, InvalidArgumentError } from "commander";
 import ora from "ora";
@@ -28,7 +29,11 @@ import {
   AUTOCONFIG_REASON,
   applyStoredRules,
   fetchStoredIgnoreRules,
+  ignoreRulesReport,
   IgnoreRulesOutcome,
+  keepPlanned,
+  leaveOutCovered,
+  noIgnoreRulesOutcome,
   planIgnoreRules,
   printIgnoreRulesOutcome,
   sendIgnoreRules,
@@ -153,6 +158,7 @@ export function registerToolsCommand(program: Command) {
       "with --import: record the ignore rules as added by user or autoconfig (default: user)",
       parseIgnoreRuleSource,
     )
+    .option("--ignore-rules-report <file>", "with --import: also write the ignore rules result to this JSON file")
     .addOption(repositoryTokenOption())
     .addHelpText(
       "after",
@@ -166,6 +172,7 @@ Examples:
   $ codacy-cloud-cli tools gh my-org my-repo --import -y
   $ codacy-cloud-cli tools gh my-org my-repo --import --dry-run
   $ codacy-cloud-cli tools gh my-org my-repo --import .codacy/auto.config.json --source autoconfig -y
+  $ codacy-cloud-cli tools gh my-org my-repo --import --dry-run --ignore-rules-report rules.json
   $ codacy-cloud-cli tools gh my-org my-repo --import --force -y`,
     )
     .action(async function (
@@ -176,8 +183,13 @@ Examples:
     ) {
       try {
         const opts = this.opts();
-        if (opts.import === undefined && (opts.dryRun || opts.source)) {
-          throw new Error(`${opts.dryRun ? "--dry-run" : "--source"} only applies to --import.`);
+        const importOnly = [
+          opts.dryRun && "--dry-run",
+          opts.source && "--source",
+          opts.ignoreRulesReport && "--ignore-rules-report",
+        ].find(Boolean);
+        if (opts.import === undefined && importOnly) {
+          throw new Error(`${importOnly} only applies to --import.`);
         }
         const auth = resolveAuth(this);
         const { provider, organization, repository } = resolveRepoArgs(
@@ -251,19 +263,32 @@ Examples:
           // Read the stored rules once, before anything is sent, and leave out what they cover.
           // With a configuration file the stored rules are inactive, so the 409 path below decides.
           let ignorePlan = configPlan;
+          let hasConfigurationFile = false;
           if (hasExcludes || source === "autoconfig") {
             const listSpinner = ora("Reading ignore rules...").start();
             const stored = await fetchStoredIgnoreRules(provider, organization, repository);
             listSpinner.stop();
+            hasConfigurationFile = stored.hasCodacyConfigurationFile;
             if (!stored.hasCodacyConfigurationFile) {
               ignorePlan = applyStoredRules(configPlan, stored.rules, allTools, {
                 listOtherAutoconfig: source === "autoconfig",
               });
+              ignorePlan = leaveOutCovered(ignorePlan, stored.rules);
             }
           }
           const hasOtherAutoconfig = (ignorePlan.otherAutoconfig ?? []).length > 0;
           const printRules = (outcome: IgnoreRulesOutcome, dryRun: boolean) =>
             printIgnoreRulesOutcome(ignorePlan, outcome, { dryRun, repository, configPath });
+          const writeReport = (outcome: IgnoreRulesOutcome | undefined, dryRun: boolean) => {
+            if (!opts.ignoreRulesReport) return;
+            const result = outcome ?? noIgnoreRulesOutcome();
+            const report = ignoreRulesReport(
+              ignorePlan,
+              { ...result, configurationFile: result.configurationFile || hasConfigurationFile },
+              dryRun,
+            );
+            fs.writeFileSync(opts.ignoreRulesReport, `${JSON.stringify(report, null, 2)}\n`);
+          };
           let rulesPreview: IgnoreRulesOutcome | undefined;
           if (hasExcludes || hasOtherAutoconfig) {
             const rulesSpinner = ora("Checking ignore rules...").start();
@@ -276,6 +301,9 @@ Examples:
               { dryRun: true, spinner: rulesSpinner },
             );
             rulesSpinner.stop();
+            // Only a rule Codacy accepts covers another one of the same import.
+            ignorePlan = leaveOutCovered(ignorePlan, rulesPreview.added);
+            rulesPreview = keepPlanned(rulesPreview, ignorePlan);
             printRules(rulesPreview, true);
             if (rulesPreview.errors.length > 0) {
               console.log(ansis.yellow("⚠ Could not check every ignore rule with Codacy:"));
@@ -286,6 +314,7 @@ Examples:
           if (opts.dryRun) {
             console.log();
             console.log(ansis.dim("Dry run, nothing was changed."));
+            writeReport(rulesPreview, true);
             return;
           }
 
@@ -346,8 +375,11 @@ Examples:
             );
             rulesSpinner.stop();
             printRules(rulesOutcome, false);
+            writeReport(rulesOutcome, false);
             rulesErrors = rulesOutcome.errors;
             console.log();
+          } else {
+            writeReport(rulesPreview?.configurationFile ? rulesPreview : undefined, false);
           }
 
           const failures = [...result.failed, ...rulesErrors];

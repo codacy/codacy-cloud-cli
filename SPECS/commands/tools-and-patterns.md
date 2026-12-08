@@ -39,7 +39,8 @@ Each group is a columnar table with columns:
 Applies a `codacy.config.json` (default `.codacy/codacy.config.json`) to the repository: its tools and patterns, and,
 since OD-1268, its `exclude` patterns as ignore rules. `-y` skips the confirmation, `--force` unlinks coding standards
 first, and `--dry-run` prints the whole preview (tools and ignore rules) and exits without asking or writing, and
-`--source <user|autoconfig>` says who the ignore rules are recorded as added by. Both are refused without `--import`.
+`--source <user|autoconfig>` says who the ignore rules are recorded as added by, and `--ignore-rules-report <file>`
+also writes the ignore rules result as JSON. All three are refused without `--import`.
 
 ### `exclude` becomes ignore rules
 
@@ -72,6 +73,11 @@ Code in `src/utils/import-ignore-rules.ts`.
   `AlreadyIgnored`), because the API would refuse it as `AlreadyExists` whatever its tools. A failed read stops the
   import with an error before any change. With a configuration file the stored rules are inactive, so they aren't
   compared and the 409 below decides.
+- A planned rule that a broader rule covers isn't sent (A1). The broader rule's path is `<dir>/**` with a literal,
+  non-empty `<dir>`, the planned path starts with `<dir>/`, and the broader rule is for every tool or for all the
+  planned tools. It is a stored rule (defaults keep their own line), or another rule of the same import that the
+  `dryRun` request accepted, so a refused rule covers nothing. Listed under "N already covered by a broader rule." as
+  `<pattern>   <tools>   covered by <broader path>`.
 - Everything else is judged by the API. The preview sends every batch with `dryRun=true` and prints how many rules
   would be added, how many are already on Codacy, and a table of every pattern that won't be imported with its reason.
   The import prints the same after the real request.
@@ -84,12 +90,26 @@ Code in `src/utils/import-ignore-rules.ts`.
 - A dry run checks each batch against the stored rules only, so with more than 100 patterns a limit can show up one
   batch late.
 - A 409 means the repository has a Codacy configuration file, which decides the ignores. The rules step stops with one
-  yellow line and the tools are still imported.
+  yellow line, still lists the patterns the defaults cover (they apply with the file too) and the skipped ones, and the
+  tools are still imported.
 - A batch that fails otherwise counts as an import error, and the next batch is still sent.
 - The import only adds. It never deletes a cloud rule the config doesn't list, and never changes the tools of an
   existing rule.
 - A config without `exclude` makes no ignore rules call and prints nothing about them, except with `--source
   autoconfig`, which reads the stored rules to list the earlier auto-configuration ones.
+
+### `--ignore-rules-report <file>`
+
+Writes the ignore rules outcome as pretty JSON (overwrites, creates no folder), in a dry run after the `dryRun` request
+and in a real run after the real request, also when the tools import had errors. Not written when the command fails
+before. Keys, always present: `dryRun`; `configurationFile`; `wouldAdd` (dry run only, `{path, tools}`);
+`pathChanges` (rules auto-configuration owns now: the real request's added rules, the already-on-Codacy rows added by
+auto-configuration, and the other auto-configuration rules with reason "Added by an earlier auto-configuration run.";
+`[]` with a configuration file); `conflicts` (`{toolName, conflict, paths, reason}`, one item per conflict, tool and
+reason, `toolName` `""` for every tool, conflict `AlreadyExists` / `LimitReached` / `InvalidPattern` /
+`ConfigurationFile`); `fixable` (`{pattern, tools, reason}` for a leading `/` or a tool that isn't on Codacy). `tools` are
+tool names, `[]` for every tool. Rows already on Codacy by someone else, covered by defaults or by a broader rule are
+text only.
 
 API: [`listRepositoryIgnoreRules`](https://api.codacy.com/api/api-docs#listrepositoryignorerules) for the stored
 rules, and [`addRepositoryIgnoreRules`](https://api.codacy.com/api/api-docs#addrepositoryignorerules), with `dryRun`
