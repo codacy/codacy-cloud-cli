@@ -170,8 +170,7 @@ async function listRules(repo: Repo, filters: IgnoreRuleFilters, json: boolean):
   const [listing, names] = await Promise.all([
     fetchIgnoreRules(repo.provider, repo.organization, repo.repository, filters),
     fetchRuleToolNames(repo.provider, repo.organization, repo.repository),
-  ]);
-  spinner?.stop();
+  ]).finally(() => spinner?.stop());
 
   if (json) {
     printJson({
@@ -378,8 +377,7 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
       sources: filters.sources ?? ["user", "autoconfig"],
     }),
     fetchRuleToolNames(repo.provider, repo.organization, repo.repository),
-  ]);
-  spinner?.stop();
+  ]).finally(() => spinner?.stop());
   const doomed = listing.rules.filter((r) => r.id !== undefined);
   const name = sanitizeText(repo.repository);
   const report = (deleted: IgnoreRule[], extra: Record<string, unknown> = {}) =>
