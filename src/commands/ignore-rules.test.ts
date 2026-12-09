@@ -526,14 +526,15 @@ describe("ignore-rules command", () => {
         await run("--tools", "eslint", "--delete");
 
         expect(confirm).toHaveBeenCalledWith(
-          "Delete 1 ignore rule and remove the tools from 1 more in test-repo? This cannot be undone.",
+          "Delete 1 ignore rule and remove ESLint from 1 more in test-repo? This cannot be undone.",
         );
         expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalledWith("gh", "test-org", "test-repo", { ids: [1] });
         expect(RepositoryService.updateRepositoryIgnoreRule).toHaveBeenCalledWith("gh", "test-org", "test-repo", 2, { tools: [PMD] });
         expect(RepositoryService.updateRepositoryIgnoreRule).toHaveBeenCalledTimes(1);
         const out = output();
         expect(out).toContain("1 rule for every tool left alone (3).");
-        expect(out).toContain("Deleted 1 ignore rule and removed the tools from 1 more in test-repo.");
+        expect(out).toContain("Removing ESLint from 1 ignore rule:");
+        expect(out).toContain("Deleted 1 ignore rule and removed ESLint from 1 more in test-repo.");
       });
 
       it("shows the plan as JSON on a dry run, changing nothing", async () => {

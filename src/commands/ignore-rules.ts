@@ -375,6 +375,7 @@ function printRefusals(refusals: Refusal[], names: Map<string, string>): void {
 // none is deleted. A rule for every tool is left alone: deleting it would also
 // stop ignoring the path for the other tools.
 interface DeletePlan {
+  removedTools: string[];
   deletes: IgnoreRule[];
   changes: { rule: IgnoreRule; tools: string[] }[];
   allTools: IgnoreRule[];
@@ -382,8 +383,8 @@ interface DeletePlan {
 
 function planDelete(rules: IgnoreRule[], tools: string[] | undefined): DeletePlan {
   const stored = rules.filter((r) => r.id !== undefined);
-  if (!tools) return { deletes: stored, changes: [], allTools: [] };
-  const plan: DeletePlan = { deletes: [], changes: [], allTools: [] };
+  if (!tools) return { removedTools: [], deletes: stored, changes: [], allTools: [] };
+  const plan: DeletePlan = { removedTools: tools, deletes: [], changes: [], allTools: [] };
   for (const rule of stored) {
     const left = rule.tools.filter((t) => !tools.includes(t));
     if (rule.tools.length === 0) plan.allTools.push(rule);
@@ -426,7 +427,7 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
   }
 
   const confirmed =
-    opts.skipConfirmation || (await confirmAction(`${describePlan(plan)} in ${name}? This cannot be undone.`));
+    opts.skipConfirmation || (await confirmAction(`${describePlan(plan, names)} in ${name}? This cannot be undone.`));
   if (!confirmed) {
     if (json) report([], [], { aborted: true });
     else console.log(ansis.dim(`Aborted — nothing was changed. ${ABORT_HINT}`));
@@ -435,15 +436,16 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
 
   const done = await applyPlan(repo, plan, json, report);
   if (json) report(done.deleted, done.changed);
-  else console.log(`${ansis.green("✓")} ${describePlan(plan, true)} in ${name}.`);
+  else console.log(`${ansis.green("✓")} ${describePlan(plan, names, true)} in ${name}.`);
 }
 
-function describePlan(plan: DeletePlan, past = false): string {
+function describePlan(plan: DeletePlan, names: Map<string, string>, past = false): string {
   const d = plan.deletes.length;
   const c = plan.changes.length;
   const parts = [
     d > 0 && `${past ? "Deleted" : "Delete"} ${d} ignore ${pluralize("rule", d)}`,
-    c > 0 && `${past ? "removed" : "remove"} the tools from ${c} ${d > 0 ? "more" : `ignore ${pluralize("rule", c)}`}`,
+    c > 0 &&
+      `${past ? "removed" : "remove"} ${toolsCell(plan.removedTools, names)} from ${c} ${d > 0 ? "more" : `ignore ${pluralize("rule", c)}`}`,
   ].filter(Boolean) as string[];
   const text = parts.join(" and ");
   return text.charAt(0).toUpperCase() + text.slice(1);
@@ -461,7 +463,8 @@ function printDeletePlan(plan: DeletePlan, names: Map<string, string>, name: str
   }
   if (changes.length > 0) {
     const n = changes.length;
-    console.log(`\n${dryRun ? "Would remove" : "Removing"} the tools from ${ansis.bold(String(n))} ignore ${pluralize("rule", n)}, which keep their other tools:\n`);
+    const removed = toolsCell(plan.removedTools, names);
+    console.log(`\n${dryRun ? "Would remove" : "Removing"} ${removed} from ${ansis.bold(String(n))} ignore ${pluralize("rule", n)}:\n`);
     const table = createTable({ head: ["ID", "Path", "Tools", "Tools after"] });
     for (const c of changes) {
       table.push([String(c.rule.id), sanitizeText(c.rule.path), toolsCell(c.rule.tools, names), toolsCell(c.tools, names)]);
@@ -487,7 +490,7 @@ async function applyPlan(
 ): Promise<{ deleted: IgnoreRule[]; changed: IgnoreRule[] }> {
   const deleted: IgnoreRule[] = [];
   const changed: IgnoreRule[] = [];
-  const progress = json ? undefined : ora("Applying...").start();
+  const progress = json ? undefined : ora("Updating ignore rules...").start();
   try {
     for (const batch of chunk(plan.deletes, MAX_RULES_PER_REQUEST)) {
       await RepositoryService.deleteRepositoryIgnoreRules(repo.provider, repo.organization, repo.repository, {
