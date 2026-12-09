@@ -126,7 +126,7 @@ async function showRule(repo: Repo, id: number, json: boolean): Promise<void> {
 async function updateRule(repo: Repo, id: number, opts: Options, json: boolean): Promise<void> {
   const catalog = new ToolCatalog();
   const body: UpdateIgnoreRuleBody = {};
-  // Empty tools means every tool; absent keeps the rule's tools as they are.
+  // Empty means every tool, absent keeps the current tools.
   if (opts.allTools) body.tools = [];
   else if (opts.tools !== undefined) body.tools = await catalog.resolve(opts.tools);
   if (opts.reason !== undefined) body.reason = opts.reason;
@@ -161,8 +161,7 @@ async function updateRule(repo: Repo, id: number, opts: Options, json: boolean):
 }
 
 async function deleteRule(repo: Repo, id: number, skipConfirmation: boolean, json: boolean): Promise<void> {
-  // The API skips IDs that aren't rules of the repository, so look the rule up
-  // first: it turns a silent no-op into an error, and the prompt can name the path.
+  // The API ignores unknown IDs, so check the rule exists first.
   const spinner = json ? undefined : ora("Fetching ignore rule...").start();
   const [{ rule }, names] = await Promise.all([
     fetchIgnoreRule(repo.provider, repo.organization, repo.repository, id),

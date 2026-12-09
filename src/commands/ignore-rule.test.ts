@@ -99,7 +99,6 @@ describe("ignore-rule command", () => {
 
       await run("11");
 
-      // Codacy defaults have no ID, so they are left out of the lookup.
       expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][6]).toEqual(["user", "autoconfig"]);
       const out = output();
       expect(out).toContain("docs/**");

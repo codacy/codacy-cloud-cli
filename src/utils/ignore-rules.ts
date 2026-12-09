@@ -12,8 +12,7 @@ import { resolveToolUuids } from "./formatting";
 import { createTable, formatFriendlyDate } from "./output";
 import { sanitizeText } from "./sanitize";
 
-// Shared by `ignore-rules` and `ignore-rule`. The import path (`tools --import`)
-// keeps its own helpers in `import-ignore-rules.ts`.
+// Shared by `ignore-rules` and `ignore-rule`.
 
 export const LIST_SOURCES: IgnoreRuleSource[] = ["user", "autoconfig", "default"];
 export const NEW_RULE_SOURCES: NewIgnoreRuleSource[] = ["user", "autoconfig"];
@@ -54,8 +53,7 @@ export function parseRuleId(value: string): number {
   return id;
 }
 
-// A tool list must name at least one tool. An empty one would silently drop the
-// filter, and `--delete -y` would then take every stored rule.
+// An empty list would drop the filter, so `--delete` would take every rule.
 export function parseToolList(value: string): string[] {
   const tools = splitList(value);
   if (tools.length === 0) {
@@ -71,7 +69,7 @@ export function parseSearch(value: string): string {
   return value;
 }
 
-// Whether a stored rule's tools cover the requested ones. Empty means every tool.
+// Empty tools means every tool.
 export const coversTools = (stored: string[], requested: string[]): boolean =>
   stored.length === 0 || (requested.length > 0 && requested.every((t) => stored.includes(t)));
 
@@ -81,10 +79,7 @@ export const splitList = (value: string): string[] =>
     .map((v) => v.trim())
     .filter(Boolean);
 
-/**
- * Resolves tool names (or UUIDs) to UUIDs, fetching the tool catalog at most
- * once. The catalog is kept so the caller can name tools in its output.
- */
+// Resolves tool names to UUIDs, fetching the catalog once.
 export class ToolCatalog {
   private tools?: Promise<Tool[]>;
 
@@ -97,8 +92,7 @@ export class ToolCatalog {
     return resolveToolUuids(tools, () => this.all());
   }
 
-  // Tool names for output only. A failed lookup falls back to the UUIDs rather
-  // than turning a change that already happened into a reported failure.
+  // Display only, so a failed lookup falls back to UUIDs.
   async names(): Promise<Map<string, string>> {
     try {
       return new Map((await this.all()).map((t) => [t.uuid, t.name]));
@@ -120,8 +114,7 @@ export interface IgnoreRuleListing {
   rules: IgnoreRule[];
 }
 
-// Every page of the listing. A repository can hold only so many rules, so
-// following the cursor stays a handful of requests.
+// Every page of the listing.
 export async function fetchIgnoreRules(
   provider: string,
   organization: string,
@@ -152,8 +145,7 @@ export async function fetchIgnoreRules(
   return { hasCodacyConfigurationFile, hiddenDefaultsCount, rules };
 }
 
-// The stored rule with this ID, or an error naming where to find the IDs.
-// There is no single-rule GET, so this pages the listing.
+// No single-rule GET exists, so this searches the listing.
 export async function fetchIgnoreRule(
   provider: string,
   organization: string,
@@ -172,7 +164,6 @@ export async function fetchIgnoreRule(
   return { rule, hasCodacyConfigurationFile: listing.hasCodacyConfigurationFile };
 }
 
-// Names of the tools the stored rules use. A tool Codacy no longer knows has no name.
 export async function fetchRuleToolNames(
   provider: string,
   organization: string,
@@ -191,8 +182,6 @@ export async function fetchRuleToolNames(
 export const isConfigurationFileConflict = (err: unknown) =>
   err instanceof ApiError && err.status === 409;
 
-// The fields `--output json` promises for a rule. Tools carry the UUID, which
-// the API takes, and the name, when Codacy knows it.
 export function ruleJson(rule: IgnoreRule, names: Map<string, string>) {
   return {
     id: rule.id,
@@ -231,7 +220,6 @@ export function rulesTable(rules: IgnoreRule[], names: Map<string, string>): str
     head: ["ID", "Path", "Type", "Tools", "Source", "Files", "Reason", "Added"],
   });
   for (const rule of rules) {
-    // Paths and reasons are user-supplied; the creator's name comes from the git provider.
     table.push([
       rule.id === undefined ? dash() : String(rule.id),
       sanitizeText(rule.path),

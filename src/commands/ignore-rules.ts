@@ -138,7 +138,7 @@ Run 'codacy ignore-rule <id>' to show, change or delete a single rule.`,
     });
 }
 
-// Refuses the flag combinations that would be silently ignored. Runs before any request.
+// Refuses flags that would be ignored, before any request.
 function checkOptions(opts: Options): void {
   if (opts.add && opts.delete) {
     throw new Error("--add and --delete can't be used together.");
@@ -154,7 +154,6 @@ function checkAddOptions(opts: Options): void {
   }
 }
 
-// Without --add: list, or --delete.
 function checkListOptions(opts: Options): void {
   const addOnly = [
     opts.type && "--type",
@@ -214,8 +213,7 @@ async function listRules(repo: Repo, filters: IgnoreRuleFilters, json: boolean):
 
 // ── Add ───────────────────────────────────────────────────────────────
 
-// A refusal, plus the stored rule behind an `AlreadyExists`. `covered` says
-// whether that rule already ignores the path for every tool asked for.
+// `covered`: the existing rule already ignores the path for the requested tools.
 interface Refusal extends FailedIgnoreRule {
   existing?: IgnoreRule;
   covered?: boolean;
@@ -245,8 +243,7 @@ async function addRules(
 
   const needsNames = tools.length > 0 || refusals.some((r) => (r.existing?.tools.length ?? 0) > 0);
   const names = needsNames ? await catalog.names() : new Map<string, string>();
-  // An existing rule that covers the tools is the state the caller asked for.
-  // Anything else, including a rule for other tools, fails the run.
+  // Only an existing rule that covers the tools counts as success.
   if (refusals.some((r) => !r.covered)) process.exitCode = 1;
 
   if (json) {
@@ -268,7 +265,7 @@ async function addRules(
 }
 
 function newRule(pattern: string, tools: string[], opts: Options): NewIgnoreRule {
-  // Same inference as `tools --import`, so a pattern becomes the same rule either way.
+  // Same inference as `tools --import`.
   const { path, type } = opts.type ? { path: pattern, type: opts.type } : toRule(pattern);
   return {
     path,
@@ -307,9 +304,7 @@ async function sendRules(
   return { added, failed };
 }
 
-// The API answers `AlreadyExists` on path and type alone, whatever the tools of
-// the stored rule. Look those rules up, so a rule for other tools isn't taken
-// for the one the caller asked for.
+// `AlreadyExists` ignores tools, so compare them with the stored rule.
 async function checkExisting(repo: Repo, failed: FailedIgnoreRule[], tools: string[]): Promise<Refusal[]> {
   if (!failed.some((f) => f.error === "AlreadyExists")) return failed;
   let stored: IgnoreRule[];
@@ -318,7 +313,6 @@ async function checkExisting(repo: Repo, failed: FailedIgnoreRule[], tools: stri
       await fetchIgnoreRules(repo.provider, repo.organization, repo.repository, { sources: ["user", "autoconfig"] })
     ).rules;
   } catch {
-    // Without the stored rules the tools can't be compared, so the refusal stands.
     return failed;
   }
   return failed.map((f) => {
@@ -349,8 +343,6 @@ function printAddResult(added: IgnoreRule[], refusals: Refusal[], names: Map<str
     }
     console.log(table.toString());
   }
-  // A stored rule that covers the tools is what the caller asked for, so it is
-  // listed apart from the refusals that fail the run.
   const onCodacy = refusals.filter((r) => r.covered);
   if (onCodacy.length > 0) {
     console.log(`\n${onCodacy.length} already on Codacy:`);
@@ -380,7 +372,7 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
   const dryRun = Boolean(opts.dryRun);
   const spinner = json ? undefined : ora("Fetching ignore rules...").start();
   const [listing, names] = await Promise.all([
-    // Codacy defaults have no ID and can't be deleted, so they are never fetched here.
+    // Defaults can't be deleted.
     fetchIgnoreRules(repo.provider, repo.organization, repo.repository, {
       ...filters,
       sources: filters.sources ?? ["user", "autoconfig"],
@@ -425,8 +417,7 @@ function printDeletePlan(doomed: IgnoreRule[], names: Map<string, string>, name:
   console.log(rulesTable(doomed, names));
 }
 
-// Batches go one at a time, so a failure leaves the earlier ones deleted. They
-// are reported in both modes before the error.
+// On failure, reports the rules already deleted before rethrowing.
 async function deleteInBatches(
   repo: Repo,
   doomed: IgnoreRule[],
