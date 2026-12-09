@@ -573,9 +573,12 @@ parts that constrain future edits:
 
 - **Both token kinds, no guard.** All five ignore rules operations are on the
   repository-token whitelist. Don't add a guard unless the whitelist changes.
-- **Verbs are flags, scopes are filters.** `ignore-rules --delete` deletes what
+- **Verbs are flags, scopes are filters.** `ignore-rules --delete` acts on what
   `--search`, `--sources` and `--tools` match, as `issues --ignore` does. Single
   rules go through `ignore-rule <id>`. Don't add nested subcommands.
+- **`--tools --delete` removes tools, not rules.** A rule left with no tools is
+  deleted. A rule for every tool is never touched, because the API's tool filter
+  matches it too and deleting it would unignore the path for every tool.
 - **`--add` infers the type with `toRule`** from `utils/import-ignore-rules.ts`,
   so a pattern becomes the same rule as in `tools --import`. Keep the two on one
   function.

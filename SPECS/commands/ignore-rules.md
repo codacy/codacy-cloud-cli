@@ -35,12 +35,12 @@ so both commands call `resolveAuth(this)` with no guard.
 |---|---|
 | `-s, --search <text>` | only rules whose path contains this text |
 | `-S, --sources <sources>` | comma-separated: `user`, `autoconfig`, `default` |
-| `-t, --tools <tools>` | comma-separated tool names or UUIDs. Filters the list, or with `--add` sets the rule's tools. The API's filter also matches rules for every tool, so `--tools eslint --delete` takes those too (checked on dev) |
+| `-t, --tools <tools>` | comma-separated tool names or UUIDs. Filters the list (rules for every tool match too), or with `--add` sets the rule's tools |
 | `-a, --add <pattern>` | add a rule, repeatable |
 | `-T, --type <type>` | with `--add`: `file` or `glob` |
 | `-r, --reason <reason>` | with `--add`: the reason Codacy shows |
 | `--source <source>` | with `--add`: `user` (default) or `autoconfig` |
-| `-D, --delete` | delete the stored rules the filters match |
+| `-D, --delete` | delete the stored rules the filters match. With `--tools`, remove those tools from each rule instead |
 | `--dry-run` | with `--add` or `--delete` |
 | `-y, --skip-confirmation` | skip the `--delete` prompt |
 
@@ -75,10 +75,17 @@ and a failed entry with a stored rule carries `existing` and `covered`.
 narrowed by the same filters that narrow the list. Without `--sources` it
 fetches only `user` and `autoconfig`, and `--sources default` is refused before
 any request, because defaults can't be deleted. Prints the rules, then asks
-unless `-y`. A non-TTY stdin declines (`confirmAction`). Batches of 100 go one
-at a time, and a failure reports the rules already deleted before the error, in
-JSON as `{ dryRun, deleted, error }`. JSON is otherwise `{ dryRun, deleted }`,
-plus `aborted: true` on a declined prompt.
+unless `-y`. A non-TTY stdin declines (`confirmAction`).
+
+With `--tools`, `--delete` stops ignoring the paths for those tools. Each
+matching rule loses those tools, and a rule left with none is deleted. A rule
+for every tool is left alone and listed, since deleting it would also stop
+ignoring the path for the other tools.
+
+Deletes go first in batches of 100, then one update per changed rule. A failure
+reports what already changed before the error. JSON is
+`{ dryRun, deleted, changed, leftAlone }`, plus `error` on a failure or
+`aborted: true` on a declined prompt.
 
 **Empty values.** `--tools` must name at least one tool and `--search` can't be
 blank. Either would otherwise drop the filter, and `--delete -y` would take

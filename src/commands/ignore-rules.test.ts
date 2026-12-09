@@ -329,7 +329,7 @@ describe("ignore-rules command", () => {
     });
 
     it("still reports added rules when the tool names can't be read", async () => {
-      vi.mocked(ToolsService.listTools).mockRejectedValueOnce(new Error("boom")).mockRejectedValueOnce(new Error("boom"));
+      vi.mocked(ToolsService.listTools).mockRejectedValueOnce(new Error("boom"));
 
       await run("--add", "docs/**", "--tools", ESLINT);
 
@@ -432,9 +432,9 @@ describe("ignore-rules command", () => {
       await run("--sources", "autoconfig", "--delete");
 
       expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][6]).toEqual(["autoconfig"]);
-      expect(confirm).toHaveBeenCalledWith("Delete 2 ignore rules from test-repo? This cannot be undone.");
+      expect(confirm).toHaveBeenCalledWith("Delete 2 ignore rules in test-repo? This cannot be undone.");
       expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalledWith("gh", "test-org", "test-repo", { ids: [11, 12] });
-      expect(output()).toContain("Deleted 2 ignore rules from test-repo.");
+      expect(output()).toContain("Deleted 2 ignore rules in test-repo.");
     });
 
     it("never fetches Codacy defaults when no source is given", async () => {
@@ -463,7 +463,7 @@ describe("ignore-rules command", () => {
       await run("--delete");
 
       expect(RepositoryService.deleteRepositoryIgnoreRules).not.toHaveBeenCalled();
-      expect(output()).toContain("Aborted — nothing was deleted.");
+      expect(output()).toContain("Aborted — nothing was changed.");
     });
 
     it("shows what would go on a dry run, without a prompt", async () => {
@@ -475,7 +475,7 @@ describe("ignore-rules command", () => {
       expect(confirm).not.toHaveBeenCalled();
       expect(RepositoryService.deleteRepositoryIgnoreRules).not.toHaveBeenCalled();
       expect(output()).toContain("Would delete");
-      expect(output()).toContain("Dry run — nothing was deleted.");
+      expect(output()).toContain("Dry run — nothing was changed.");
     });
 
     it("prints the deleted rules as JSON", async () => {
@@ -504,6 +504,69 @@ describe("ignore-rules command", () => {
 
       expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalledTimes(2);
       expect(vi.mocked(RepositoryService.deleteRepositoryIgnoreRules).mock.calls[1][3].ids).toHaveLength(20);
+    });
+
+    describe("with --tools", () => {
+      beforeEach(() => {
+        mockListing([
+          rule({ id: 1, path: "a/**", tools: [ESLINT] }),
+          rule({ id: 2, path: "b/**", tools: [ESLINT, PMD] }),
+          rule({ id: 3, path: "c/**", tools: [] }),
+        ]);
+        vi.mocked(RepositoryService.updateRepositoryIgnoreRule).mockImplementation(
+          (async (_p: string, _o: string, _r: string, id: number, body: { tools: string[] }) => ({
+            data: rule({ id, path: "b/**", tools: body.tools }),
+          })) as any,
+        );
+      });
+
+      it("removes the tool, deletes rules left with none and leaves rules for every tool", async () => {
+        const confirm = vi.spyOn(prompt, "confirmAction").mockResolvedValue(true);
+
+        await run("--tools", "eslint", "--delete");
+
+        expect(confirm).toHaveBeenCalledWith(
+          "Delete 1 ignore rule and remove the tools from 1 more in test-repo? This cannot be undone.",
+        );
+        expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalledWith("gh", "test-org", "test-repo", { ids: [1] });
+        expect(RepositoryService.updateRepositoryIgnoreRule).toHaveBeenCalledWith("gh", "test-org", "test-repo", 2, { tools: [PMD] });
+        expect(RepositoryService.updateRepositoryIgnoreRule).toHaveBeenCalledTimes(1);
+        const out = output();
+        expect(out).toContain("1 rule for every tool left alone (3).");
+        expect(out).toContain("Deleted 1 ignore rule and removed the tools from 1 more in test-repo.");
+      });
+
+      it("shows the plan as JSON on a dry run, changing nothing", async () => {
+        await createProgram().parseAsync(["node", "test", "-o", "json", "ignore-rules", ...REPO, "--tools", "eslint", "--delete", "--dry-run"]);
+
+        const json = jsonOutput();
+        expect(json.deleted.map((r: any) => r.id)).toEqual([1]);
+        expect(json.changed).toMatchObject([{ id: 2, tools: [{ uuid: PMD, name: "PMD" }] }]);
+        expect(json.leftAlone.map((r: any) => r.id)).toEqual([3]);
+        expect(RepositoryService.deleteRepositoryIgnoreRules).not.toHaveBeenCalled();
+        expect(RepositoryService.updateRepositoryIgnoreRule).not.toHaveBeenCalled();
+      });
+
+      it("changes nothing when only rules for every tool match", async () => {
+        mockListing([rule({ id: 3, tools: [] })]);
+        const confirm = vi.spyOn(prompt, "confirmAction");
+
+        await run("--tools", "eslint", "--delete");
+
+        expect(confirm).not.toHaveBeenCalled();
+        expect(output()).toContain("No stored ignore rules match");
+        expect(output()).toContain("1 rule for every tool left alone (3).");
+      });
+
+      it("reports the configuration file when an update is refused", async () => {
+        expectExit();
+        vi.mocked(RepositoryService.updateRepositoryIgnoreRule).mockRejectedValue(apiError(409, "Conflict"));
+
+        await expect(run("--tools", "eslint", "--delete", "-y")).rejects.toThrow("process.exit called");
+
+        expect(output()).toContain("Deleted 1 and changed 0 ignore rules before the error.");
+        expect(errors()).toContain("test-repo has a Codacy configuration file.");
+      });
     });
 
     it("refuses to delete Codacy defaults before any request", async () => {

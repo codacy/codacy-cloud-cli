@@ -77,7 +77,10 @@ export function registerIgnoreRulesCommand(program: Command) {
     .option("-T, --type <type>", "with --add: file or glob (default: file for a literal path with a /, glob otherwise)", parseRuleType)
     .option("-r, --reason <reason>", "with --add: reason shown in Codacy")
     .option("--source <source>", "with --add: record the rules as added by user or autoconfig (default: user)", parseNewRuleSource)
-    .option("-D, --delete", "delete the stored rules that match the filters")
+    .option(
+      "-D, --delete",
+      "delete the stored rules that match the filters. With --tools, remove those tools from each rule instead, deleting rules left with none",
+    )
     .option("--dry-run", "with --add or --delete: show what would change, change nothing")
     .option("-y, --skip-confirmation", "skip the confirmation prompt of --delete")
     .addOption(repositoryTokenOption())
@@ -368,6 +371,30 @@ function printRefusals(refusals: Refusal[], names: Map<string, string>): void {
 
 // ── Delete ────────────────────────────────────────────────────────────
 
+// With --tools, --delete removes those tools from each rule. A rule left with
+// none is deleted. A rule for every tool is left alone: deleting it would also
+// stop ignoring the path for the other tools.
+interface DeletePlan {
+  deletes: IgnoreRule[];
+  changes: { rule: IgnoreRule; tools: string[] }[];
+  allTools: IgnoreRule[];
+}
+
+function planDelete(rules: IgnoreRule[], tools: string[] | undefined): DeletePlan {
+  const stored = rules.filter((r) => r.id !== undefined);
+  if (!tools) return { deletes: stored, changes: [], allTools: [] };
+  const plan: DeletePlan = { deletes: [], changes: [], allTools: [] };
+  for (const rule of stored) {
+    const left = rule.tools.filter((t) => !tools.includes(t));
+    if (rule.tools.length === 0) plan.allTools.push(rule);
+    else if (left.length === 0) plan.deletes.push(rule);
+    else if (left.length < rule.tools.length) plan.changes.push({ rule, tools: left });
+  }
+  return plan;
+}
+
+type Report = (deleted: IgnoreRule[], changed: IgnoreRule[], extra?: Record<string, unknown>) => void;
+
 async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options, json: boolean): Promise<void> {
   const dryRun = Boolean(opts.dryRun);
   const spinner = json ? undefined : ora("Fetching ignore rules...").start();
@@ -379,66 +406,116 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
     }),
     fetchRuleToolNames(repo.provider, repo.organization, repo.repository),
   ]).finally(() => spinner?.stop());
-  const doomed = listing.rules.filter((r) => r.id !== undefined);
+  const plan = planDelete(listing.rules, filters.tools);
   const name = sanitizeText(repo.repository);
-  const report = (deleted: IgnoreRule[], extra: Record<string, unknown> = {}) =>
-    printJson({ dryRun, deleted: deleted.map((r) => ruleJson(r, names)), ...extra });
+  const report: Report = (deleted, changed, extra = {}) =>
+    printJson({
+      dryRun,
+      deleted: deleted.map((r) => ruleJson(r, names)),
+      changed: changed.map((r) => ruleJson(r, names)),
+      leftAlone: plan.allTools.map((r) => ruleJson(r, names)),
+      ...extra,
+    });
+  const planned = plan.changes.map((c) => ({ ...c.rule, tools: c.tools }));
 
-  if (doomed.length === 0) {
-    if (json) report([]);
-    else console.log(ansis.dim(`\nNo stored ignore rules match, so nothing was deleted from ${name}.`));
+  if (!json) printDeletePlan(plan, names, name, dryRun);
+  if (plan.deletes.length + plan.changes.length === 0 || dryRun) {
+    if (json) report(dryRun ? plan.deletes : [], dryRun ? planned : []);
+    else if (dryRun) console.log(ansis.dim("\nDry run — nothing was changed. Drop --dry-run to apply."));
     return;
   }
-  if (!json) printDeletePlan(doomed, names, name, dryRun);
-  if (dryRun) {
-    if (json) report(doomed);
-    else console.log(ansis.dim("\nDry run — nothing was deleted. Drop --dry-run to apply."));
-    return;
-  }
 
-  const count = doomed.length;
   const confirmed =
-    opts.skipConfirmation ||
-    (await confirmAction(`Delete ${count} ignore ${pluralize("rule", count)} from ${name}? This cannot be undone.`));
+    opts.skipConfirmation || (await confirmAction(`${describePlan(plan)} in ${name}? This cannot be undone.`));
   if (!confirmed) {
-    if (json) report([], { aborted: true });
-    else console.log(ansis.dim(`Aborted — nothing was deleted. ${ABORT_HINT}`));
+    if (json) report([], [], { aborted: true });
+    else console.log(ansis.dim(`Aborted — nothing was changed. ${ABORT_HINT}`));
     return;
   }
 
-  const deleted = await deleteInBatches(repo, doomed, json, report);
-  if (json) report(deleted);
-  else console.log(`${ansis.green("✓")} Deleted ${count} ignore ${pluralize("rule", count)} from ${name}.`);
+  const done = await applyPlan(repo, plan, json, report);
+  if (json) report(done.deleted, done.changed);
+  else console.log(`${ansis.green("✓")} ${describePlan(plan, true)} in ${name}.`);
 }
 
-function printDeletePlan(doomed: IgnoreRule[], names: Map<string, string>, name: string, dryRun: boolean): void {
-  const count = doomed.length;
-  console.log(`\n${dryRun ? "Would delete" : "Deleting"} ${ansis.bold(String(count))} ignore ${pluralize("rule", count)} from ${name}:\n`);
-  console.log(rulesTable(doomed, names));
+function describePlan(plan: DeletePlan, past = false): string {
+  const d = plan.deletes.length;
+  const c = plan.changes.length;
+  const parts = [
+    d > 0 && `${past ? "Deleted" : "Delete"} ${d} ignore ${pluralize("rule", d)}`,
+    c > 0 && `${past ? "removed" : "remove"} the tools from ${c} ${d > 0 ? "more" : `ignore ${pluralize("rule", c)}`}`,
+  ].filter(Boolean) as string[];
+  const text = parts.join(" and ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-// On failure, reports the rules already deleted before rethrowing.
-async function deleteInBatches(
+function printDeletePlan(plan: DeletePlan, names: Map<string, string>, name: string, dryRun: boolean): void {
+  const { deletes, changes, allTools } = plan;
+  if (deletes.length + changes.length === 0) {
+    console.log(ansis.dim(`\nNo stored ignore rules match, so nothing was changed in ${name}.`));
+  }
+  if (deletes.length > 0) {
+    const n = deletes.length;
+    console.log(`\n${dryRun ? "Would delete" : "Deleting"} ${ansis.bold(String(n))} ignore ${pluralize("rule", n)} from ${name}:\n`);
+    console.log(rulesTable(deletes, names));
+  }
+  if (changes.length > 0) {
+    const n = changes.length;
+    console.log(`\n${dryRun ? "Would remove" : "Removing"} the tools from ${ansis.bold(String(n))} ignore ${pluralize("rule", n)}, which keep their other tools:\n`);
+    const table = createTable({ head: ["ID", "Path", "Tools", "Tools after"] });
+    for (const c of changes) {
+      table.push([String(c.rule.id), sanitizeText(c.rule.path), toolsCell(c.rule.tools, names), toolsCell(c.tools, names)]);
+    }
+    console.log(table.toString());
+  }
+  if (allTools.length > 0) {
+    const n = allTools.length;
+    const ids = allTools.map((r) => r.id).join(", ");
+    console.log(
+      ansis.dim(`\n${n} ${pluralize("rule", n)} for every tool left alone (${ids}). `) +
+        ansis.dim("To narrow one, run 'codacy ignore-rule <id> --tools <tools>'."),
+    );
+  }
+}
+
+// Sequential, so on failure it reports what already changed before rethrowing.
+async function applyPlan(
   repo: Repo,
-  doomed: IgnoreRule[],
+  plan: DeletePlan,
   json: boolean,
-  report: (deleted: IgnoreRule[], extra?: Record<string, unknown>) => void,
-): Promise<IgnoreRule[]> {
+  report: Report,
+): Promise<{ deleted: IgnoreRule[]; changed: IgnoreRule[] }> {
   const deleted: IgnoreRule[] = [];
-  const progress = json ? undefined : ora("Deleting ignore rules...").start();
+  const changed: IgnoreRule[] = [];
+  const progress = json ? undefined : ora("Applying...").start();
   try {
-    for (const batch of chunk(doomed, MAX_RULES_PER_REQUEST)) {
+    for (const batch of chunk(plan.deletes, MAX_RULES_PER_REQUEST)) {
       await RepositoryService.deleteRepositoryIgnoreRules(repo.provider, repo.organization, repo.repository, {
         ids: batch.map((r) => r.id as number),
       });
       deleted.push(...batch);
     }
+    for (const c of plan.changes) {
+      const response = await RepositoryService.updateRepositoryIgnoreRule(
+        repo.provider,
+        repo.organization,
+        repo.repository,
+        c.rule.id as number,
+        { tools: c.tools },
+      );
+      changed.push(response.data);
+    }
   } catch (err) {
     progress?.stop();
-    if (json) report(deleted, { error: errorReason(err) });
-    else if (deleted.length > 0) console.log(`Deleted ${deleted.length} of ${doomed.length} ignore rules before the error.`);
+    if (json) report(deleted, changed, { error: errorReason(err) });
+    else if (deleted.length + changed.length > 0) {
+      console.log(`Deleted ${deleted.length} and changed ${changed.length} ignore rules before the error.`);
+    }
+    if (isConfigurationFileConflict(err)) {
+      throw new Error(`${sanitizeText(repo.repository)} has a Codacy configuration file. ${CONFIGURATION_FILE_NOTICE}`);
+    }
     throw err;
   }
   progress?.stop();
-  return deleted;
+  return { deleted, changed };
 }
