@@ -35,7 +35,7 @@ so both commands call `resolveAuth(this)` with no guard.
 |---|---|
 | `-s, --search <text>` | only rules whose path contains this text |
 | `-S, --sources <sources>` | comma-separated: `user`, `autoconfig`, `default` |
-| `-t, --tools <tools>` | comma-separated tool names or UUIDs. Filters the list, or with `--add` sets the rule's tools |
+| `-t, --tools <tools>` | comma-separated tool names or UUIDs. Filters the list, or with `--add` sets the rule's tools. The API's filter also matches rules for every tool, so `--tools eslint --delete` takes those too (checked on dev) |
 | `-a, --add <pattern>` | add a rule, repeatable |
 | `-T, --type <type>` | with `--add`: `file` or `glob` |
 | `-r, --reason <reason>` | with `--add`: the reason Codacy shows |
@@ -64,7 +64,7 @@ a `glob`. `--type` overrides this and sends the pattern as typed. Rules go in
 batches of 100. The API answers `AlreadyExists` on path and type alone, whatever
 the stored rule's tools, so the CLI then reads the stored rules and compares
 tools (`coversTools`). A stored rule that covers every tool asked for leaves the
-exit code at 0 ("Already on Codacy as rule N"). A rule for other tools, or for
+exit code at 0 and is listed under "N already on Codacy", apart from the refusals. A rule for other tools, or for
 some tools when every tool was asked, sets it to 1 and points at
 `ignore-rule <id> --tools` or `--all-tools`. So does any other refusal, and an
 `AlreadyExists` whose stored rule can't be read. A 409 (configuration file) is

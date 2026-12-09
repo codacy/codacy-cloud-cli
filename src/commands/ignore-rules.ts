@@ -70,7 +70,7 @@ export function registerIgnoreRulesCommand(program: Command) {
     .option("-S, --sources <sources>", "comma-separated list of sources (user, autoconfig, default)", parseSources)
     .option(
       "-t, --tools <tools>",
-      "comma-separated tool names or UUIDs: filters the list, or with --add the tools the rule applies to",
+      "comma-separated tool names or UUIDs: filters the list (rules for every tool match too), or with --add the tools the rule applies to",
       parseToolList,
     )
     .option("-a, --add <pattern>", "add a rule for this path or glob (repeat for several)", collect)
@@ -341,15 +341,29 @@ function printAddResult(added: IgnoreRule[], refusals: Refusal[], names: Map<str
     }
     console.log(table.toString());
   }
-  if (refusals.length > 0) {
-    console.log(`\n${refusals.length} ignore ${pluralize("rule", refusals.length)} ${dryRun ? "wouldn't be" : "weren't"} added:`);
-    const table = createTable({ head: ["Path", "Type", "Reason"] });
-    for (const r of refusals) {
-      table.push([sanitizeText(r.path), r.type, sanitizeText(refusalMessage(r, names))]);
-    }
-    console.log(table.toString());
+  // A stored rule that covers the tools is what the caller asked for, so it is
+  // listed apart from the refusals that fail the run.
+  const onCodacy = refusals.filter((r) => r.covered);
+  if (onCodacy.length > 0) {
+    console.log(`\n${onCodacy.length} already on Codacy:`);
+    printRefusals(onCodacy, names);
+  }
+  const notAdded = refusals.filter((r) => !r.covered);
+  if (notAdded.length > 0) {
+    const n = notAdded.length;
+    const verb = dryRun ? "wouldn't be" : n === 1 ? "wasn't" : "weren't";
+    console.log(`\n${n} ignore ${pluralize("rule", n)} ${verb} added:`);
+    printRefusals(notAdded, names);
   }
   if (dryRun) console.log(ansis.dim("\nDry run — nothing was added. Drop --dry-run to apply."));
+}
+
+function printRefusals(refusals: Refusal[], names: Map<string, string>): void {
+  const table = createTable({ head: ["Path", "Type", "Reason"] });
+  for (const r of refusals) {
+    table.push([sanitizeText(r.path), r.type, sanitizeText(refusalMessage(r, names))]);
+  }
+  console.log(table.toString());
 }
 
 // ── Delete ────────────────────────────────────────────────────────────

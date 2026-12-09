@@ -279,7 +279,9 @@ describe("ignore-rules command", () => {
       await run("--add", "docs/**", "--tools", "eslint");
 
       expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][6]).toEqual(["user", "autoconfig"]);
+      expect(output()).toContain("1 already on Codacy:");
       expect(output()).toContain("Already on Codacy as rule 11.");
+      expect(output()).not.toContain("added:");
       expect(process.exitCode).toBeUndefined();
     });
 
@@ -292,6 +294,7 @@ describe("ignore-rules command", () => {
 
       await run("--add", "docs/**", "--tools", "pmd");
 
+      expect(output()).toContain("1 ignore rule wasn't added:");
       expect(output()).toContain("Rule 11 already ignores this path for ESLint.");
       expect(output()).toContain("codacy ignore-rule 11 --tools <tools>");
       expect(process.exitCode).toBe(1);
