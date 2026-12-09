@@ -269,14 +269,69 @@ describe("ignore-rules command", () => {
       expect(process.exitCode).toBe(1);
     });
 
-    it("succeeds when every refusal is an existing rule", async () => {
+    it("succeeds when the existing rule already covers the tools", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+        successful: [],
+        failed: [{ path: "docs/**", type: "glob", tools: [ESLINT], error: "AlreadyExists", message: "This rule already exists." }],
+      } as any);
+      mockListing([rule({ id: 11, tools: [] })]);
+
+      await run("--add", "docs/**", "--tools", "eslint");
+
+      expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][6]).toEqual(["user", "autoconfig"]);
+      expect(output()).toContain("Already on Codacy as rule 11.");
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("fails when the existing rule is for other tools", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+        successful: [],
+        failed: [{ path: "docs/**", type: "glob", tools: [PMD], error: "AlreadyExists", message: "This rule already exists." }],
+      } as any);
+      mockListing([rule({ id: 11, tools: [ESLINT] })]);
+
+      await run("--add", "docs/**", "--tools", "pmd");
+
+      expect(output()).toContain("Rule 11 already ignores this path for ESLint.");
+      expect(output()).toContain("codacy ignore-rule 11 --tools <tools>");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("fails when a rule for every tool is asked and the existing one has some tools", async () => {
       vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
         successful: [],
         failed: [{ path: "docs/**", type: "glob", error: "AlreadyExists", message: "This rule already exists." }],
       } as any);
+      mockListing([rule({ id: 11, tools: [ESLINT] })]);
+
+      await createProgram().parseAsync(["node", "test", "-o", "json", "ignore-rules", ...REPO, "--add", "docs/**"]);
+
+      const failed = jsonOutput().failed[0];
+      expect(failed.covered).toBe(false);
+      expect(failed.existing).toMatchObject({ id: 11, tools: [{ uuid: ESLINT, name: "ESLint" }] });
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("keeps the refusal when the stored rules can't be read", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+        successful: [],
+        failed: [{ path: "docs/**", type: "glob", error: "AlreadyExists", message: "This rule already exists." }],
+      } as any);
+      vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockRejectedValue(new Error("boom"));
 
       await run("--add", "docs/**");
 
+      expect(output()).toContain("This rule already exists.");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("still reports added rules when the tool names can't be read", async () => {
+      vi.mocked(ToolsService.listTools).mockRejectedValueOnce(new Error("boom")).mockRejectedValueOnce(new Error("boom"));
+
+      await run("--add", "docs/**", "--tools", ESLINT);
+
+      expect(output()).toContain("1 ignore rule added.");
+      expect(output()).toContain(ESLINT);
       expect(process.exitCode).toBeUndefined();
     });
 
@@ -331,7 +386,42 @@ describe("ignore-rules command", () => {
     });
   });
 
+  describe("empty values", () => {
+    it.each([
+      [["--tools", " , "], "Name at least one tool."],
+      [["--search", "  "], "Give the text to search for."],
+    ])("rejects %j before any request, so --delete can't widen to every rule", async (args, message) => {
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      const program = createProgram();
+      program.exitOverride();
+      program.commands[0].exitOverride();
+
+      await expect(
+        program.parseAsync(["node", "test", "ignore-rules", ...REPO, ...args, "--delete", "-y"]),
+      ).rejects.toThrow(message);
+
+      expect(RepositoryService.listRepositoryIgnoreRules).not.toHaveBeenCalled();
+      expect(RepositoryService.deleteRepositoryIgnoreRules).not.toHaveBeenCalled();
+    });
+  });
+
   describe("--delete", () => {
+    it("reports the rules already deleted in JSON when a later batch fails", async () => {
+      expectExit();
+      mockListing(Array.from({ length: 120 }, (_, i) => rule({ id: i + 1 })));
+      vi.mocked(RepositoryService.deleteRepositoryIgnoreRules)
+        .mockResolvedValueOnce(undefined as any)
+        .mockRejectedValueOnce(new Error("boom"));
+
+      await expect(
+        createProgram().parseAsync(["node", "test", "-o", "json", "ignore-rules", ...REPO, "--delete", "-y"]),
+      ).rejects.toThrow("process.exit called");
+
+      const json = jsonOutput();
+      expect(json.deleted).toHaveLength(100);
+      expect(json.error).toBe("boom");
+    });
+
     it("deletes the stored rules that match, after confirming", async () => {
       mockListing([rule(), rule({ id: 12, path: "tmp/**", source: "autoconfig" })]);
       const confirm = vi.spyOn(prompt, "confirmAction").mockResolvedValue(true);

@@ -54,6 +54,27 @@ export function parseRuleId(value: string): number {
   return id;
 }
 
+// A tool list must name at least one tool. An empty one would silently drop the
+// filter, and `--delete -y` would then take every stored rule.
+export function parseToolList(value: string): string[] {
+  const tools = splitList(value);
+  if (tools.length === 0) {
+    throw new InvalidArgumentError("Name at least one tool.");
+  }
+  return tools;
+}
+
+export function parseSearch(value: string): string {
+  if (value.trim() === "") {
+    throw new InvalidArgumentError("Give the text to search for.");
+  }
+  return value;
+}
+
+// Whether a stored rule's tools cover the requested ones. Empty means every tool.
+export const coversTools = (stored: string[], requested: string[]): boolean =>
+  stored.length === 0 || (requested.length > 0 && requested.every((t) => stored.includes(t)));
+
 export const splitList = (value: string): string[] =>
   value
     .split(",")
@@ -72,12 +93,18 @@ export class ToolCatalog {
     return this.tools;
   }
 
-  resolve(value: string): Promise<string[]> {
-    return resolveToolUuids(splitList(value), () => this.all());
+  resolve(tools: string[]): Promise<string[]> {
+    return resolveToolUuids(tools, () => this.all());
   }
 
+  // Tool names for output only. A failed lookup falls back to the UUIDs rather
+  // than turning a change that already happened into a reported failure.
   async names(): Promise<Map<string, string>> {
-    return new Map((await this.all()).map((t) => [t.uuid, t.name]));
+    try {
+      return new Map((await this.all()).map((t) => [t.uuid, t.name]));
+    } catch {
+      return new Map();
+    }
   }
 }
 

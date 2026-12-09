@@ -3,7 +3,7 @@ import ora from "ora";
 import ansis from "ansis";
 import pluralize from "pluralize";
 import { repositoryTokenOption, resolveAuth } from "../utils/auth";
-import { handleError } from "../utils/error";
+import { errorReason, handleError } from "../utils/error";
 import { resolveRepoArgs } from "../utils/resolve-repo-args";
 import { createTable, getOutputFormat, printJson } from "../utils/output";
 import { sanitizeText } from "../utils/sanitize";
@@ -14,12 +14,15 @@ import {
   CONFIGURATION_FILE_NOTICE,
   IgnoreRuleFilters,
   ToolCatalog,
+  coversTools,
   fetchIgnoreRules,
   fetchRuleToolNames,
   isConfigurationFileConflict,
   parseNewRuleSource,
   parseRuleType,
+  parseSearch,
   parseSources,
+  parseToolList,
   ruleJson,
   rulesTable,
   toolsCell,
@@ -37,7 +40,7 @@ const ABORT_HINT = "Pass --skip-confirmation (-y) to bypass this prompt in CI or
 interface Options {
   search?: string;
   sources?: IgnoreRuleSource[];
-  tools?: string;
+  tools?: string[];
   add?: string[];
   type?: IgnoreRuleType;
   reason?: string;
@@ -63,11 +66,15 @@ export function registerIgnoreRulesCommand(program: Command) {
     .argument("[provider]", "git provider (gh, gl, or bb) — auto-detected from git remote if omitted")
     .argument("[organization]", "organization name")
     .argument("[repository]", "repository name")
-    .option("-s, --search <text>", "only rules whose path contains this text")
+    .option("-s, --search <text>", "only rules whose path contains this text", parseSearch)
     .option("-S, --sources <sources>", "comma-separated list of sources (user, autoconfig, default)", parseSources)
-    .option("-t, --tools <tools>", "comma-separated tool names or UUIDs: filters the list, or with --add the tools the rule applies to")
+    .option(
+      "-t, --tools <tools>",
+      "comma-separated tool names or UUIDs: filters the list, or with --add the tools the rule applies to",
+      parseToolList,
+    )
     .option("-a, --add <pattern>", "add a rule for this path or glob (repeat for several)", collect)
-    .option("--type <type>", "with --add: file or glob (default: file for a literal path with a /, glob otherwise)", parseRuleType)
+    .option("-T, --type <type>", "with --add: file or glob (default: file for a literal path with a /, glob otherwise)", parseRuleType)
     .option("-r, --reason <reason>", "with --add: reason shown in Codacy")
     .option("--source <source>", "with --add: record the rules as added by user or autoconfig (default: user)", parseNewRuleSource)
     .option("-D, --delete", "delete the stored rules that match the filters")
@@ -199,6 +206,13 @@ async function listRules(repo: Repo, filters: IgnoreRuleFilters, json: boolean):
 
 // ── Add ───────────────────────────────────────────────────────────────
 
+// A refusal, plus the stored rule behind an `AlreadyExists`. `covered` says
+// whether that rule already ignores the path for every tool asked for.
+interface Refusal extends FailedIgnoreRule {
+  existing?: IgnoreRule;
+  covered?: boolean;
+}
+
 async function addRules(
   repo: Repo,
   patterns: string[],
@@ -207,20 +221,61 @@ async function addRules(
   json: boolean,
 ): Promise<void> {
   const tools = opts.tools ? await catalog.resolve(opts.tools) : [];
-  const rules: NewIgnoreRule[] = patterns.map((pattern) => {
-    // Same inference as `tools --import`, so a pattern becomes the same rule either way.
-    const { path, type } = opts.type ? { path: pattern, type: opts.type } : toRule(pattern);
-    return {
-      path,
-      type,
-      tools,
-      ...(opts.reason !== undefined && { reason: opts.reason }),
-      ...(opts.source && { source: opts.source }),
-    };
-  });
+  const rules = patterns.map((pattern) => newRule(pattern, tools, opts));
   const dryRun = Boolean(opts.dryRun);
 
   const spinner = json ? undefined : ora(dryRun ? "Checking ignore rules..." : "Adding ignore rules...").start();
+  let added: IgnoreRule[];
+  let refusals: Refusal[];
+  try {
+    const sent = await sendRules(repo, rules, dryRun);
+    added = sent.added;
+    refusals = await checkExisting(repo, sent.failed, tools);
+  } finally {
+    spinner?.stop();
+  }
+
+  const needsNames = tools.length > 0 || refusals.some((r) => (r.existing?.tools.length ?? 0) > 0);
+  const names = needsNames ? await catalog.names() : new Map<string, string>();
+  // An existing rule that covers the tools is the state the caller asked for.
+  // Anything else, including a rule for other tools, fails the run.
+  if (refusals.some((r) => !r.covered)) process.exitCode = 1;
+
+  if (json) {
+    printJson({
+      dryRun,
+      added: added.map((r) => ruleJson(r, names)),
+      failed: refusals.map((r) => ({
+        path: r.path,
+        type: r.type,
+        tools: r.tools ?? [],
+        error: r.error,
+        message: refusalMessage(r, names),
+        ...(r.existing && { existing: ruleJson(r.existing, names), covered: Boolean(r.covered) }),
+      })),
+    });
+    return;
+  }
+  printAddResult(added, refusals, names, dryRun);
+}
+
+function newRule(pattern: string, tools: string[], opts: Options): NewIgnoreRule {
+  // Same inference as `tools --import`, so a pattern becomes the same rule either way.
+  const { path, type } = opts.type ? { path: pattern, type: opts.type } : toRule(pattern);
+  return {
+    path,
+    type,
+    tools,
+    ...(opts.reason !== undefined && { reason: opts.reason }),
+    ...(opts.source && { source: opts.source }),
+  };
+}
+
+async function sendRules(
+  repo: Repo,
+  rules: NewIgnoreRule[],
+  dryRun: boolean,
+): Promise<{ added: IgnoreRule[]; failed: FailedIgnoreRule[] }> {
   const added: IgnoreRule[] = [];
   const failed: FailedIgnoreRule[] = [];
   try {
@@ -236,33 +291,46 @@ async function addRules(
       failed.push(...response.failed);
     }
   } catch (err) {
-    spinner?.stop();
     if (isConfigurationFileConflict(err)) {
       throw new Error(`${sanitizeText(repo.repository)} has a Codacy configuration file. ${CONFIGURATION_FILE_NOTICE}`);
     }
     throw err;
   }
-  spinner?.stop();
+  return { added, failed };
+}
 
-  const names = tools.length > 0 ? await catalog.names() : new Map<string, string>();
-  // An existing rule is the state the caller asked for, so only real refusals fail the run.
-  if (failed.some((f) => f.error !== "AlreadyExists")) process.exitCode = 1;
-
-  if (json) {
-    printJson({
-      dryRun,
-      added: added.map((r) => ruleJson(r, names)),
-      failed: failed.map((f) => ({
-        path: f.path,
-        type: f.type,
-        tools: f.tools ?? [],
-        error: f.error,
-        message: f.message,
-      })),
-    });
-    return;
+// The API answers `AlreadyExists` on path and type alone, whatever the tools of
+// the stored rule. Look those rules up, so a rule for other tools isn't taken
+// for the one the caller asked for.
+async function checkExisting(repo: Repo, failed: FailedIgnoreRule[], tools: string[]): Promise<Refusal[]> {
+  if (!failed.some((f) => f.error === "AlreadyExists")) return failed;
+  let stored: IgnoreRule[];
+  try {
+    stored = (
+      await fetchIgnoreRules(repo.provider, repo.organization, repo.repository, { sources: ["user", "autoconfig"] })
+    ).rules;
+  } catch {
+    // Without the stored rules the tools can't be compared, so the refusal stands.
+    return failed;
   }
+  return failed.map((f) => {
+    if (f.error !== "AlreadyExists") return f;
+    const existing = stored.find((r) => r.path === f.path && r.type === f.type);
+    return existing ? { ...f, existing, covered: coversTools(existing.tools, tools) } : f;
+  });
+}
 
+function refusalMessage(r: Refusal, names: Map<string, string>): string {
+  if (!r.existing || r.existing.id === undefined) return r.message;
+  const id = r.existing.id;
+  if (r.covered) return `Already on Codacy as rule ${id}.`;
+  return (
+    `Rule ${id} already ignores this path for ${toolsCell(r.existing.tools, names)}. ` +
+    `Change its tools with 'codacy ignore-rule ${id} --tools <tools>' or '--all-tools'.`
+  );
+}
+
+function printAddResult(added: IgnoreRule[], refusals: Refusal[], names: Map<string, string>, dryRun: boolean): void {
   const count = added.length;
   const summary = `${count} ignore ${pluralize("rule", count)} ${dryRun ? "would be added" : "added"}.`;
   console.log(`\n${!dryRun && count > 0 ? `${ansis.green("✓")} ` : ""}${summary}`);
@@ -273,11 +341,11 @@ async function addRules(
     }
     console.log(table.toString());
   }
-  if (failed.length > 0) {
-    console.log(`\n${failed.length} ignore ${pluralize("rule", failed.length)} ${dryRun ? "wouldn't be" : "weren't"} added:`);
+  if (refusals.length > 0) {
+    console.log(`\n${refusals.length} ignore ${pluralize("rule", refusals.length)} ${dryRun ? "wouldn't be" : "weren't"} added:`);
     const table = createTable({ head: ["Path", "Type", "Reason"] });
-    for (const f of failed) {
-      table.push([sanitizeText(f.path), f.type, sanitizeText(f.message)]);
+    for (const r of refusals) {
+      table.push([sanitizeText(r.path), r.type, sanitizeText(refusalMessage(r, names))]);
     }
     console.log(table.toString());
   }
@@ -341,10 +409,10 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
     }
   } catch (err) {
     progress?.stop();
-    // Batches go one at a time, so a failure leaves the earlier ones deleted. Say how many.
-    if (deleted.length > 0 && !json) {
-      console.log(`Deleted ${deleted.length} of ${count} ignore rules before the error.`);
-    }
+    // Batches go one at a time, so a failure leaves the earlier ones deleted.
+    // Report them in both modes before the error.
+    if (json) report(deleted, { error: errorReason(err) });
+    else if (deleted.length > 0) console.log(`Deleted ${deleted.length} of ${count} ignore rules before the error.`);
     throw err;
   }
   progress?.stop();

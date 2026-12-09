@@ -37,7 +37,7 @@ so both commands call `resolveAuth(this)` with no guard.
 | `-S, --sources <sources>` | comma-separated: `user`, `autoconfig`, `default` |
 | `-t, --tools <tools>` | comma-separated tool names or UUIDs. Filters the list, or with `--add` sets the rule's tools |
 | `-a, --add <pattern>` | add a rule, repeatable |
-| `--type <type>` | with `--add`: `file` or `glob` |
+| `-T, --type <type>` | with `--add`: `file` or `glob` |
 | `-r, --reason <reason>` | with `--add`: the reason Codacy shows |
 | `--source <source>` | with `--add`: `user` (default) or `autoconfig` |
 | `-D, --delete` | delete the stored rules the filters match |
@@ -61,18 +61,31 @@ names.
 so a pattern becomes the same rule here as in `tools --import`. A literal path
 with a `/` becomes a `file` rule without its escapes, and anything else becomes
 a `glob`. `--type` overrides this and sends the pattern as typed. Rules go in
-batches of 100. A refusal with `AlreadyExists` leaves the exit code at 0, since
-the rule the caller asked for is there. Any other refusal sets it to 1. A 409
-(configuration file) is an error that points at `exclude_paths`. JSON is
-`{ dryRun, added, failed }`.
+batches of 100. The API answers `AlreadyExists` on path and type alone, whatever
+the stored rule's tools, so the CLI then reads the stored rules and compares
+tools (`coversTools`). A stored rule that covers every tool asked for leaves the
+exit code at 0 ("Already on Codacy as rule N"). A rule for other tools, or for
+some tools when every tool was asked, sets it to 1 and points at
+`ignore-rule <id> --tools` or `--all-tools`. So does any other refusal, and an
+`AlreadyExists` whose stored rule can't be read. A 409 (configuration file) is
+an error that points at `exclude_paths`. JSON is `{ dryRun, added, failed }`,
+and a failed entry with a stored rule carries `existing` and `covered`.
 
 **`--delete`.** Same split as `issues --ignore` and `image --delete`. The verb is
 narrowed by the same filters that narrow the list. Without `--sources` it
 fetches only `user` and `autoconfig`, and `--sources default` is refused before
 any request, because defaults can't be deleted. Prints the rules, then asks
 unless `-y`. A non-TTY stdin declines (`confirmAction`). Batches of 100 go one
-at a time, and a failure says how many were already deleted. JSON is
-`{ dryRun, deleted }`, plus `aborted: true` on a declined prompt.
+at a time, and a failure reports the rules already deleted before the error, in
+JSON as `{ dryRun, deleted, error }`. JSON is otherwise `{ dryRun, deleted }`,
+plus `aborted: true` on a declined prompt.
+
+**Empty values.** `--tools` must name at least one tool and `--search` can't be
+blank. Either would otherwise drop the filter, and `--delete -y` would take
+every stored rule.
+
+**Tool names in output** come from a lookup that falls back to UUIDs when it
+fails, so a change that already happened is never reported as a failure.
 
 Refused before any request: `--add` with `--delete`, `--type`/`--reason`/
 `--source` without `--add`, `--search`/`--sources` with `--add`, `--dry-run`
@@ -105,4 +118,5 @@ update flag, an ID that isn't a positive integer.
 
 ## Tests
 
-`ignore-rules.test.ts` (30) and `ignore-rule.test.ts` (14).
+`ignore-rules.test.ts` (37), `ignore-rule.test.ts` (15) and the parsers and
+`coversTools` in `utils/ignore-rules.test.ts` (15).

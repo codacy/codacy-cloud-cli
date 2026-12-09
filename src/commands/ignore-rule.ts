@@ -14,6 +14,7 @@ import {
   fetchRuleToolNames,
   isConfigurationFileConflict,
   parseRuleId,
+  parseToolList,
   printRuleCard,
   ruleJson,
 } from "../utils/ignore-rules";
@@ -23,7 +24,7 @@ import { UpdateIgnoreRuleBody } from "../api/client/models/UpdateIgnoreRuleBody"
 const ABORT_HINT = "Pass --skip-confirmation (-y) to bypass this prompt in CI or scripts.";
 
 interface Options {
-  tools?: string;
+  tools?: string[];
   allTools?: boolean;
   reason?: string;
   delete?: boolean;
@@ -39,7 +40,7 @@ export function registerIgnoreRuleCommand(program: Command) {
     .argument("[organization]", "organization name")
     .argument("[repository]", "repository name")
     .argument("[ruleId]", "ignore rule ID (the ID column of 'codacy ignore-rules')")
-    .option("-t, --tools <tools>", "make the rule apply to these tools only (comma-separated names or UUIDs)")
+    .option("-t, --tools <tools>", "make the rule apply to these tools only (comma-separated names or UUIDs)", parseToolList)
     .option("-A, --all-tools", "make the rule apply to every tool")
     .option("-r, --reason <reason>", "change the reason shown in Codacy")
     .option("-D, --delete", "delete the rule")

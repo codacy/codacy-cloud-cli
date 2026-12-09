@@ -182,6 +182,16 @@ describe("ignore-rule command", () => {
       expect(errors()).toContain("test-repo has a Codacy configuration file.");
     });
 
+    it("reports the update when the tool names can't be read", async () => {
+      vi.mocked(ToolsService.listTools).mockRejectedValue(new Error("boom"));
+
+      await run("11", "--tools", ESLINT);
+
+      expect(RepositoryService.updateRepositoryIgnoreRule).toHaveBeenCalled();
+      expect(output()).toContain("Ignore rule 11 updated.");
+      expect(output()).toContain(ESLINT);
+    });
+
     it("refuses --tools with --all-tools", async () => {
       expectExit();
 

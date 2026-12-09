@@ -581,8 +581,14 @@ parts that constrain future edits:
   function.
 - **Codacy defaults are never deleted or looked up by ID.** They have no ID.
   Deletes and the single-rule lookup fetch only `user` and `autoconfig`.
-- **`AlreadyExists` is not a failure.** A script that adds the same rule twice
-  must still exit 0. Other refusals set the exit code to 1.
+- **`AlreadyExists` is only a success when the stored rule covers the tools.**
+  The API keys it on path and type alone, so `checkExisting` reads the stored
+  rules and compares tools. Adding the same rule twice must exit 0, and a rule
+  for other tools must exit 1.
+- **Filters can't be empty.** `parseToolList` and `parseSearch` refuse empty
+  values, because an empty filter is no filter and `--delete -y` would take
+  every stored rule.
+- **Tool names never fail a change.** `ToolCatalog.names()` falls back to UUIDs.
 - **The single-rule delete looks the rule up first.** The API skips unknown IDs
   without an error, so sending the delete blind would report success for a typo.
 - Shared helpers (fetch every page, tool names, table, card, JSON shape, option
