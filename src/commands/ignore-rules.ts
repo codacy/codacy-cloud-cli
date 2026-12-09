@@ -143,19 +143,28 @@ function checkOptions(opts: Options): void {
   if (opts.add && opts.delete) {
     throw new Error("--add and --delete can't be used together.");
   }
+  if (opts.add) checkAddOptions(opts);
+  else checkListOptions(opts);
+}
+
+function checkAddOptions(opts: Options): void {
+  const filterOnly = [opts.search !== undefined && "--search", opts.sources && "--sources"].find(Boolean);
+  if (filterOnly) {
+    throw new Error(`${filterOnly} filters the listing and doesn't apply to --add.`);
+  }
+}
+
+// Without --add: list, or --delete.
+function checkListOptions(opts: Options): void {
   const addOnly = [
     opts.type && "--type",
     opts.reason !== undefined && "--reason",
     opts.source && "--source",
   ].find(Boolean);
-  if (addOnly && !opts.add) {
+  if (addOnly) {
     throw new Error(`${addOnly} only applies to --add.`);
   }
-  const filterOnly = [opts.search !== undefined && "--search", opts.sources && "--sources"].find(Boolean);
-  if (filterOnly && opts.add) {
-    throw new Error(`${filterOnly} filters the listing and doesn't apply to --add.`);
-  }
-  if (opts.dryRun && !opts.add && !opts.delete) {
+  if (opts.dryRun && !opts.delete) {
     throw new Error("--dry-run only applies to --add or --delete.");
   }
   if (opts.delete && opts.sources?.includes("default")) {
@@ -388,12 +397,7 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
     else console.log(ansis.dim(`\nNo stored ignore rules match, so nothing was deleted from ${name}.`));
     return;
   }
-
-  if (!json) {
-    const count = doomed.length;
-    console.log(`\n${dryRun ? "Would delete" : "Deleting"} ${ansis.bold(String(count))} ignore ${pluralize("rule", count)} from ${name}:\n`);
-    console.log(rulesTable(doomed, names));
-  }
+  if (!json) printDeletePlan(doomed, names, name, dryRun);
   if (dryRun) {
     if (json) report(doomed);
     else console.log(ansis.dim("\nDry run — nothing was deleted. Drop --dry-run to apply."));
@@ -410,6 +414,25 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
     return;
   }
 
+  const deleted = await deleteInBatches(repo, doomed, json, report);
+  if (json) report(deleted);
+  else console.log(`${ansis.green("✓")} Deleted ${count} ignore ${pluralize("rule", count)} from ${name}.`);
+}
+
+function printDeletePlan(doomed: IgnoreRule[], names: Map<string, string>, name: string, dryRun: boolean): void {
+  const count = doomed.length;
+  console.log(`\n${dryRun ? "Would delete" : "Deleting"} ${ansis.bold(String(count))} ignore ${pluralize("rule", count)} from ${name}:\n`);
+  console.log(rulesTable(doomed, names));
+}
+
+// Batches go one at a time, so a failure leaves the earlier ones deleted. They
+// are reported in both modes before the error.
+async function deleteInBatches(
+  repo: Repo,
+  doomed: IgnoreRule[],
+  json: boolean,
+  report: (deleted: IgnoreRule[], extra?: Record<string, unknown>) => void,
+): Promise<IgnoreRule[]> {
   const deleted: IgnoreRule[] = [];
   const progress = json ? undefined : ora("Deleting ignore rules...").start();
   try {
@@ -421,14 +444,10 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
     }
   } catch (err) {
     progress?.stop();
-    // Batches go one at a time, so a failure leaves the earlier ones deleted.
-    // Report them in both modes before the error.
     if (json) report(deleted, { error: errorReason(err) });
-    else if (deleted.length > 0) console.log(`Deleted ${deleted.length} of ${count} ignore rules before the error.`);
+    else if (deleted.length > 0) console.log(`Deleted ${deleted.length} of ${doomed.length} ignore rules before the error.`);
     throw err;
   }
   progress?.stop();
-
-  if (json) report(deleted);
-  else console.log(`${ansis.green("✓")} Deleted ${count} ignore ${pluralize("rule", count)} from ${name}.`);
+  return deleted;
 }
