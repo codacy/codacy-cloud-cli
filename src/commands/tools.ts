@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
-import { Command, InvalidArgumentError } from "commander";
+import { Command } from "commander";
+import { parseNewRuleSource } from "../utils/ignore-rules";
 import ora from "ora";
 import ansis from "ansis";
 import pluralize from "pluralize";
@@ -39,15 +40,6 @@ import {
   sendIgnoreRules,
 } from "../utils/import-ignore-rules";
 import { confirmAction } from "../utils/prompt";
-
-const IGNORE_RULE_SOURCES: NewIgnoreRuleSource[] = ["user", "autoconfig"];
-
-function parseIgnoreRuleSource(value: string): NewIgnoreRuleSource {
-  if (!IGNORE_RULE_SOURCES.includes(value as NewIgnoreRuleSource)) {
-    throw new InvalidArgumentError(`Use ${IGNORE_RULE_SOURCES.join(" or ")}.`);
-  }
-  return value as NewIgnoreRuleSource;
-}
 
 function configFileStatus(tool: AnalysisTool): string {
   if (tool.settings.usesConfigurationFile) return "Applied";
@@ -156,7 +148,7 @@ export function registerToolsCommand(program: Command) {
     .option(
       "--source <source>",
       "with --import: record the ignore rules as added by user or autoconfig (default: user)",
-      parseIgnoreRuleSource,
+      parseNewRuleSource,
     )
     .option("--ignore-rules-report <file>", "with --import: also write the ignore rules result to this JSON file")
     .addOption(repositoryTokenOption())

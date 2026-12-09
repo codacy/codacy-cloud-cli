@@ -564,3 +564,26 @@ the parts that constrain future edits:
   report ("deleted 77 of 80") straightforward.
 - **Sanitize everything that came in with the upload** — image name, tag,
   environment, repository name are all user-controlled.
+
+## ignore-rules / ignore-rule commands (`ignore-rules.ts`, `ignore-rule.ts`)
+
+A repository's ignore rules. Full design in
+[`SPECS/commands/ignore-rules.md`](../../SPECS/commands/ignore-rules.md). The
+parts that constrain future edits:
+
+- **Both token kinds, no guard.** All five ignore rules operations are on the
+  repository-token whitelist. Don't add a guard unless the whitelist changes.
+- **Verbs are flags, scopes are filters.** `ignore-rules --delete` deletes what
+  `--search`, `--sources` and `--tools` match, as `issues --ignore` does. Single
+  rules go through `ignore-rule <id>`. Don't add nested subcommands.
+- **`--add` infers the type with `toRule`** from `utils/import-ignore-rules.ts`,
+  so a pattern becomes the same rule as in `tools --import`. Keep the two on one
+  function.
+- **Codacy defaults are never deleted or looked up by ID.** They have no ID.
+  Deletes and the single-rule lookup fetch only `user` and `autoconfig`.
+- **`AlreadyExists` is not a failure.** A script that adds the same rule twice
+  must still exit 0. Other refusals set the exit code to 1.
+- **The single-rule delete looks the rule up first.** The API skips unknown IDs
+  without an error, so sending the delete blind would report success for a typo.
+- Shared helpers (fetch every page, tool names, table, card, JSON shape, option
+  parsers) live in `utils/ignore-rules.ts`.

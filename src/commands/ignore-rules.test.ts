@@ -1,0 +1,435 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { Command } from "commander";
+import { registerIgnoreRulesCommand } from "./ignore-rules";
+import { RepositoryService } from "../api/client/services/RepositoryService";
+import { ToolsService } from "../api/client/services/ToolsService";
+import { ApiError } from "../api/client/core/ApiError";
+import { AddIgnoreRulesBody } from "../api/client/models/AddIgnoreRulesBody";
+import * as prompt from "../utils/prompt";
+
+vi.mock("../api/client/services/RepositoryService");
+vi.mock("../api/client/services/ToolsService");
+vi.mock("../utils/credentials", () => ({ loadCredentials: vi.fn(() => null) }));
+vi.spyOn(console, "log").mockImplementation(() => {});
+vi.spyOn(console, "error").mockImplementation(() => {});
+
+const ESLINT = "f8b29663-2cb2-498d-b923-a10c6a8c05cd";
+const PMD = "9ed24812-b6ee-4a58-9004-0ed183c45b8f";
+const REPO = ["gh", "test-org", "test-repo"];
+
+function createProgram(): Command {
+  const program = new Command();
+  program.option("-o, --output <format>", "output format", "table");
+  registerIgnoreRulesCommand(program);
+  return program;
+}
+
+const run = (...args: string[]) =>
+  createProgram().parseAsync(["node", "test", "ignore-rules", ...REPO, ...args]);
+
+function output(): string {
+  return (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0]).join("\n");
+}
+
+function errors(): string {
+  return (console.error as ReturnType<typeof vi.fn>).mock.calls.flat().join("\n");
+}
+
+function jsonOutput(): any {
+  return JSON.parse((console.log as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0]);
+}
+
+function rule(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 11,
+    path: "docs/**",
+    type: "glob",
+    source: "user",
+    tools: [],
+    reason: "Documentation",
+    matchedFiles: 12,
+    createdAt: "2026-11-02T10:00:00Z",
+    createdByName: "Jane Doe",
+    ...overrides,
+  };
+}
+
+function mockListing(rules: unknown[], extra: Record<string, unknown> = {}) {
+  vi.mocked(RepositoryService.listRepositoryIgnoreRules).mockResolvedValue({
+    hasCodacyConfigurationFile: false,
+    data: rules,
+    pagination: {},
+    ...extra,
+  } as any);
+}
+
+function apiError(status: number, message: string) {
+  return new ApiError(
+    { method: "POST", url: "/x" } as any,
+    { url: "/x", ok: false, status, statusText: "x", body: { message } } as any,
+    "x",
+  );
+}
+
+function expectExit() {
+  return vi.spyOn(process, "exit").mockImplementation(() => {
+    throw new Error("process.exit called");
+  });
+}
+
+describe("ignore-rules command", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.CODACY_API_TOKEN = "test-token";
+    delete process.env.CODACY_PROJECT_TOKEN;
+    vi.mocked(RepositoryService.listRepositoryIgnoreRuleTools).mockResolvedValue({
+      data: [{ uuid: ESLINT, name: "ESLint" }, { uuid: PMD, name: "PMD" }],
+    } as any);
+    vi.mocked(ToolsService.listTools).mockResolvedValue({
+      data: [
+        { uuid: ESLINT, name: "ESLint", shortName: "eslint", prefix: "ESLint_" },
+        { uuid: PMD, name: "PMD", shortName: "pmd", prefix: "PMD_" },
+      ],
+      pagination: {},
+    } as any);
+  });
+
+  afterEach(() => {
+    process.exitCode = undefined;
+    vi.restoreAllMocks();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  describe("list", () => {
+    it("lists the rules with tool names, sources and matched files", async () => {
+      mockListing([
+        rule(),
+        rule({ id: 12, path: "src/gen/api.ts", type: "file", source: "autoconfig", tools: [ESLINT], matchedFiles: 0 }),
+        rule({ id: undefined, path: "**/node_modules/**", source: "default", reason: "Dependencies", createdAt: undefined, createdByName: undefined }),
+      ], { hiddenDefaultsCount: 30 });
+
+      await run();
+
+      expect(RepositoryService.listRepositoryIgnoreRules).toHaveBeenCalledWith(
+        "gh", "test-org", "test-repo", undefined, 100, undefined, undefined, undefined, undefined,
+      );
+      const out = output();
+      expect(out).toContain("Ignore rules for test-repo — Found 3 rules");
+      expect(out).toContain("docs/**");
+      expect(out).toContain("Jane Doe");
+      const generated = out.split("\n").find((l) => l.includes("src/gen/api.ts"))!;
+      expect(generated).toContain("ESLint");
+      expect(generated).toContain("autoconfig");
+      expect(generated).toContain("file");
+      const defaults = out.split("\n").find((l) => l.includes("node_modules"))!;
+      expect(defaults).toContain("default");
+      expect(defaults).toContain("All");
+      expect(out).toContain("30 more Codacy defaults match no files and aren't shown.");
+      expect(out).toContain("codacy ignore-rule gh test-org test-repo <id>");
+    });
+
+    it("follows the cursor to the last page", async () => {
+      vi.mocked(RepositoryService.listRepositoryIgnoreRules)
+        .mockResolvedValueOnce({ hasCodacyConfigurationFile: false, data: [rule()], pagination: { cursor: "c2" } } as any)
+        .mockResolvedValueOnce({ hasCodacyConfigurationFile: false, data: [rule({ id: 12, path: "tmp/**" })], pagination: {} } as any);
+
+      await run();
+
+      expect(RepositoryService.listRepositoryIgnoreRules).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[1][3]).toBe("c2");
+      expect(output()).toContain("Found 2 rules");
+    });
+
+    it("passes the filters, with tool names resolved to UUIDs", async () => {
+      mockListing([]);
+
+      await run("--search", "docs", "--sources", "user,autoconfig", "--tools", "eslint");
+
+      expect(RepositoryService.listRepositoryIgnoreRules).toHaveBeenCalledWith(
+        "gh", "test-org", "test-repo", undefined, 100, "docs", ["user", "autoconfig"], undefined, [ESLINT],
+      );
+      expect(output()).toContain("No ignore rules match the filters for test-repo.");
+    });
+
+    it("warns that stored rules are inactive under a configuration file", async () => {
+      mockListing([rule()], { hasCodacyConfigurationFile: true });
+
+      await run();
+
+      expect(output()).toContain("test-repo has a Codacy configuration file.");
+      expect(output()).toContain("stored rules are inactive");
+    });
+
+    it("prints JSON with tool UUIDs and names", async () => {
+      mockListing([rule({ tools: [ESLINT] })], { hiddenDefaultsCount: 2 });
+
+      await createProgram().parseAsync(["node", "test", "--output", "json", "ignore-rules", ...REPO]);
+
+      expect(jsonOutput()).toEqual({
+        hasCodacyConfigurationFile: false,
+        hiddenDefaultsCount: 2,
+        rules: [
+          {
+            id: 11,
+            path: "docs/**",
+            type: "glob",
+            source: "user",
+            tools: [{ uuid: ESLINT, name: "ESLint" }],
+            reason: "Documentation",
+            matchedFiles: 12,
+            createdAt: "2026-11-02T10:00:00Z",
+            createdByName: "Jane Doe",
+          },
+        ],
+      });
+    });
+
+    it("neutralizes escape sequences in paths and reasons", async () => {
+      mockListing([rule({ path: "evil\u001b[2Jpath", reason: "why\u001b]52;c;x\u0007" })]);
+
+      await run();
+
+      expect(output()).not.toContain("\u001b[2J");
+      expect(output()).not.toContain("\u001b]52");
+    });
+
+    it("rejects an unknown source before any request", async () => {
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      const program = createProgram();
+      program.exitOverride();
+      program.commands[0].exitOverride();
+
+      await expect(
+        program.parseAsync(["node", "test", "ignore-rules", ...REPO, "--sources", "user,bogus"]),
+      ).rejects.toThrow("Use one or more of user, autoconfig, default.");
+
+      expect(RepositoryService.listRepositoryIgnoreRules).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("--add", () => {
+    beforeEach(() => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockImplementation(
+        (async (_p: string, _o: string, _r: string, body: AddIgnoreRulesBody) => ({
+          successful: body.rules.map((r, i) => ({ ...rule(), id: 100 + i, ...r, tools: r.tools ?? [] })),
+          failed: [],
+        })) as any,
+      );
+    });
+
+    it("infers the rule type the way tools --import does", async () => {
+      await run("--add", "docs/**", "--add", "src/gen/api.ts", "--add", "Makefile");
+
+      expect(RepositoryService.addRepositoryIgnoreRules).toHaveBeenCalledWith(
+        "gh", "test-org", "test-repo",
+        {
+          rules: [
+            { path: "docs/**", type: "glob", tools: [] },
+            { path: "src/gen/api.ts", type: "file", tools: [] },
+            { path: "Makefile", type: "glob", tools: [] },
+          ],
+        },
+        false,
+      );
+      expect(output()).toContain("3 ignore rules added.");
+      expect(output()).toContain("src/gen/api.ts");
+    });
+
+    it("sends the tools, reason, source and an explicit type", async () => {
+      await run("--add", "src/a.ts", "--type", "glob", "--tools", "eslint,PMD", "--reason", "Generated", "--source", "autoconfig");
+
+      expect(vi.mocked(RepositoryService.addRepositoryIgnoreRules).mock.calls[0][3]).toEqual({
+        rules: [{ path: "src/a.ts", type: "glob", tools: [ESLINT, PMD], reason: "Generated", source: "autoconfig" }],
+      });
+      expect(output()).toContain("ESLint, PMD");
+    });
+
+    it("checks with dryRun and says nothing was added", async () => {
+      await run("--add", "docs/**", "--dry-run");
+
+      expect(vi.mocked(RepositoryService.addRepositoryIgnoreRules).mock.calls[0][4]).toBe(true);
+      expect(output()).toContain("1 ignore rule would be added.");
+      expect(output()).toContain("Dry run — nothing was added.");
+    });
+
+    it("lists refused rules and fails the run, but not for an existing rule", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+        successful: [],
+        failed: [
+          { path: "docs/**", type: "glob", error: "AlreadyExists", message: "This rule already exists." },
+          { path: "[bad", type: "glob", error: "InvalidPattern", message: "The pattern is not a valid glob." },
+        ],
+      } as any);
+
+      await run("--add", "docs/**", "--add", "[bad");
+
+      expect(output()).toContain("2 ignore rules weren't added:");
+      expect(output()).toContain("The pattern is not a valid glob.");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("succeeds when every refusal is an existing rule", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+        successful: [],
+        failed: [{ path: "docs/**", type: "glob", error: "AlreadyExists", message: "This rule already exists." }],
+      } as any);
+
+      await run("--add", "docs/**");
+
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("prints JSON with the added and failed rules", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+        successful: [rule({ id: 100, reason: undefined, matchedFiles: undefined })],
+        failed: [{ path: "[bad", type: "glob", error: "InvalidPattern", message: "Not a valid glob." }],
+      } as any);
+
+      await createProgram().parseAsync(["node", "test", "-o", "json", "ignore-rules", ...REPO, "--add", "docs/**", "--add", "[bad"]);
+
+      const json = jsonOutput();
+      expect(json.dryRun).toBe(false);
+      expect(json.added[0]).toMatchObject({ id: 100, path: "docs/**", type: "glob", tools: [] });
+      expect(json.failed).toEqual([{ path: "[bad", type: "glob", tools: [], error: "InvalidPattern", message: "Not a valid glob." }]);
+    });
+
+    it("explains a configuration file conflict", async () => {
+      expectExit();
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockRejectedValue(apiError(409, "Conflict"));
+
+      await expect(run("--add", "docs/**")).rejects.toThrow("process.exit called");
+
+      expect(errors()).toContain("test-repo has a Codacy configuration file.");
+      expect(errors()).toContain("exclude_paths");
+    });
+
+    it("sends more than 100 rules in batches", async () => {
+      const args = Array.from({ length: 150 }, (_, i) => ["--add", `dir${i}/**`]).flat();
+
+      await run(...args);
+
+      expect(RepositoryService.addRepositoryIgnoreRules).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(RepositoryService.addRepositoryIgnoreRules).mock.calls[1][3].rules).toHaveLength(50);
+      expect(output()).toContain("150 ignore rules added.");
+    });
+
+    it.each([
+      [["--add", "a/**", "--delete"], "--add and --delete can't be used together."],
+      [["--type", "glob"], "--type only applies to --add."],
+      [["--reason", "x"], "--reason only applies to --add."],
+      [["--add", "a/**", "--search", "x"], "--search filters the listing and doesn't apply to --add."],
+      [["--dry-run"], "--dry-run only applies to --add or --delete."],
+    ])("refuses %j before any request", async (args, message) => {
+      expectExit();
+
+      await expect(run(...args)).rejects.toThrow("process.exit called");
+
+      expect(errors()).toContain(message);
+      expect(RepositoryService.addRepositoryIgnoreRules).not.toHaveBeenCalled();
+      expect(RepositoryService.listRepositoryIgnoreRules).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("--delete", () => {
+    it("deletes the stored rules that match, after confirming", async () => {
+      mockListing([rule(), rule({ id: 12, path: "tmp/**", source: "autoconfig" })]);
+      const confirm = vi.spyOn(prompt, "confirmAction").mockResolvedValue(true);
+
+      await run("--sources", "autoconfig", "--delete");
+
+      expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][6]).toEqual(["autoconfig"]);
+      expect(confirm).toHaveBeenCalledWith("Delete 2 ignore rules from test-repo? This cannot be undone.");
+      expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalledWith("gh", "test-org", "test-repo", { ids: [11, 12] });
+      expect(output()).toContain("Deleted 2 ignore rules from test-repo.");
+    });
+
+    it("never fetches Codacy defaults when no source is given", async () => {
+      mockListing([rule()]);
+
+      await run("--delete", "-y");
+
+      expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][6]).toEqual(["user", "autoconfig"]);
+      expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalledWith("gh", "test-org", "test-repo", { ids: [11] });
+    });
+
+    it("skips the prompt with -y", async () => {
+      mockListing([rule()]);
+      const confirm = vi.spyOn(prompt, "confirmAction");
+
+      await run("--delete", "-y");
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalled();
+    });
+
+    it("deletes nothing when the prompt is declined", async () => {
+      mockListing([rule()]);
+      vi.spyOn(prompt, "confirmAction").mockResolvedValue(false);
+
+      await run("--delete");
+
+      expect(RepositoryService.deleteRepositoryIgnoreRules).not.toHaveBeenCalled();
+      expect(output()).toContain("Aborted — nothing was deleted.");
+    });
+
+    it("shows what would go on a dry run, without a prompt", async () => {
+      mockListing([rule()]);
+      const confirm = vi.spyOn(prompt, "confirmAction");
+
+      await run("--delete", "--dry-run");
+
+      expect(confirm).not.toHaveBeenCalled();
+      expect(RepositoryService.deleteRepositoryIgnoreRules).not.toHaveBeenCalled();
+      expect(output()).toContain("Would delete");
+      expect(output()).toContain("Dry run — nothing was deleted.");
+    });
+
+    it("prints the deleted rules as JSON", async () => {
+      mockListing([rule()]);
+
+      await createProgram().parseAsync(["node", "test", "-o", "json", "ignore-rules", ...REPO, "--delete", "-y"]);
+
+      const json = jsonOutput();
+      expect(json.dryRun).toBe(false);
+      expect(json.deleted.map((r: any) => r.id)).toEqual([11]);
+    });
+
+    it("says so when nothing matches", async () => {
+      mockListing([]);
+
+      await run("--search", "nothing", "--delete", "-y");
+
+      expect(RepositoryService.deleteRepositoryIgnoreRules).not.toHaveBeenCalled();
+      expect(output()).toContain("No stored ignore rules match");
+    });
+
+    it("deletes more than 100 rules in batches", async () => {
+      mockListing(Array.from({ length: 120 }, (_, i) => rule({ id: i + 1 })));
+
+      await run("--delete", "-y");
+
+      expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(RepositoryService.deleteRepositoryIgnoreRules).mock.calls[1][3].ids).toHaveLength(20);
+    });
+
+    it("refuses to delete Codacy defaults before any request", async () => {
+      expectExit();
+
+      await expect(run("--sources", "default", "--delete")).rejects.toThrow("process.exit called");
+
+      expect(errors()).toContain("Codacy defaults can't be deleted.");
+      expect(RepositoryService.listRepositoryIgnoreRules).not.toHaveBeenCalled();
+    });
+  });
+
+  it("works with a repository token", async () => {
+    delete process.env.CODACY_API_TOKEN;
+    process.env.CODACY_PROJECT_TOKEN = "repo-token";
+    mockListing([rule()]);
+
+    await run();
+
+    expect(output()).toContain("docs/**");
+  });
+});

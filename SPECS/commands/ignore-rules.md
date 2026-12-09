@@ -1,0 +1,108 @@
+# `ignore-rules` / `ignore-rule`
+
+Status: ✅ Done — [OD-1389](https://linear.app/codacy/issue/OD-1389/cloud-cli-add-crud-ignore-rules-commands)
+
+A repository's ignore rules: the paths and globs Codacy leaves out of analysis,
+for every tool or for some. Until these commands, the CLI could only add rules
+as a side effect of `tools --import`, and nothing could list, change or delete
+them. The skills (OD-1390) need all four to manage what auto-configuration adds.
+
+## API
+
+All five operations are in the generated client from codacy-api 58.11.0
+(`RepositoryService`).
+
+| operationId | Method | Used by |
+|---|---|---|
+| `listRepositoryIgnoreRules` | GET | both commands (every page) |
+| `listRepositoryIgnoreRuleTools` | GET | both commands, to name the tools of stored rules |
+| `addRepositoryIgnoreRules` | POST | `ignore-rules --add` (1 to 100 rules per request, `dryRun`) |
+| `updateRepositoryIgnoreRule` | PATCH | `ignore-rule --tools/--all-tools/--reason` |
+| `deleteRepositoryIgnoreRules` | POST | `ignore-rules --delete`, `ignore-rule --delete` (1 to 100 IDs per request) |
+
+`ToolsService.listTools` (unauthenticated) resolves tool names given to
+`--tools`, as `issues`, `tool` and `patterns` do.
+
+## Tokens
+
+**Both token kinds, every mode.** All five operations are on the
+repository-token whitelist ([repository-tokens.md](../repository-tokens.md)),
+so both commands call `resolveAuth(this)` with no guard.
+
+## `ignore-rules [provider] [organization] [repository]` (alias `igrs`)
+
+| Option | Description |
+|---|---|
+| `-s, --search <text>` | only rules whose path contains this text |
+| `-S, --sources <sources>` | comma-separated: `user`, `autoconfig`, `default` |
+| `-t, --tools <tools>` | comma-separated tool names or UUIDs. Filters the list, or with `--add` sets the rule's tools |
+| `-a, --add <pattern>` | add a rule, repeatable |
+| `--type <type>` | with `--add`: `file` or `glob` |
+| `-r, --reason <reason>` | with `--add`: the reason Codacy shows |
+| `--source <source>` | with `--add`: `user` (default) or `autoconfig` |
+| `-D, --delete` | delete the stored rules the filters match |
+| `--dry-run` | with `--add` or `--delete` |
+| `-y, --skip-confirmation` | skip the `--delete` prompt |
+
+**List.** Follows the cursor to the last page, since a repository holds a
+bounded number of rules, so there is no `--limit` and no pagination warning.
+Columns are ID, Path, Type, Tools, Source, Files, Reason, Added. Tools are named
+from `listRepositoryIgnoreRuleTools`, "All" when the rule has none, and the UUID
+when Codacy no longer knows the tool. A Files count of 0 is yellow, because the
+rule matches nothing. Defaults have no ID and show a dash. A configuration file
+gets a yellow warning, since the stored rules are then inactive, and
+`hiddenDefaultsCount` gets a dim line.
+
+JSON is `{ hasCodacyConfigurationFile, hiddenDefaultsCount, rules }`. Each rule
+carries `tools: [{ uuid, name }]`, because the API takes UUIDs and people read
+names.
+
+**`--add`.** The type is inferred with `toRule` from `import-ignore-rules.ts`,
+so a pattern becomes the same rule here as in `tools --import`. A literal path
+with a `/` becomes a `file` rule without its escapes, and anything else becomes
+a `glob`. `--type` overrides this and sends the pattern as typed. Rules go in
+batches of 100. A refusal with `AlreadyExists` leaves the exit code at 0, since
+the rule the caller asked for is there. Any other refusal sets it to 1. A 409
+(configuration file) is an error that points at `exclude_paths`. JSON is
+`{ dryRun, added, failed }`.
+
+**`--delete`.** Same split as `issues --ignore` and `image --delete`. The verb is
+narrowed by the same filters that narrow the list. Without `--sources` it
+fetches only `user` and `autoconfig`, and `--sources default` is refused before
+any request, because defaults can't be deleted. Prints the rules, then asks
+unless `-y`. A non-TTY stdin declines (`confirmAction`). Batches of 100 go one
+at a time, and a failure says how many were already deleted. JSON is
+`{ dryRun, deleted }`, plus `aborted: true` on a declined prompt.
+
+Refused before any request: `--add` with `--delete`, `--type`/`--reason`/
+`--source` without `--add`, `--search`/`--sources` with `--add`, `--dry-run`
+without `--add` or `--delete`.
+
+## `ignore-rule [provider] [organization] [repository] <ruleId>` (alias `igr`)
+
+| Option | Description |
+|---|---|
+| `-t, --tools <tools>` | make the rule apply to these tools only |
+| `-A, --all-tools` | make the rule apply to every tool |
+| `-r, --reason <reason>` | change the reason |
+| `-D, --delete` | delete the rule |
+| `-y, --skip-confirmation` | skip the `--delete` prompt |
+
+**Show.** There is no single-rule GET, so it pages the stored rules (`user`,
+`autoconfig`) and matches the ID. An unknown ID is an error pointing at
+`ignore-rules`. JSON is `{ hasCodacyConfigurationFile, rule }`.
+
+**Update.** Any of `--tools`, `--all-tools` and `--reason` makes it an update.
+`--all-tools` sends `tools: []`, and an absent field keeps the current value.
+A 409 is the configuration file error. JSON is `{ rule }`.
+
+**Delete.** Looks the rule up first. The API silently skips IDs that aren't
+rules of the repository, so the lookup turns that into an error, and the prompt
+can name the path. JSON is `{ deleted }`, or `{ deleted: null, aborted: true }`.
+
+Refused before any request: `--tools` with `--all-tools`, `--delete` with an
+update flag, an ID that isn't a positive integer.
+
+## Tests
+
+`ignore-rules.test.ts` (30) and `ignore-rule.test.ts` (14).
