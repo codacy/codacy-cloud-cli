@@ -564,3 +564,35 @@ the parts that constrain future edits:
   report ("deleted 77 of 80") straightforward.
 - **Sanitize everything that came in with the upload** — image name, tag,
   environment, repository name are all user-controlled.
+
+## ignore-rules / ignore-rule commands (`ignore-rules.ts`, `ignore-rule.ts`)
+
+A repository's ignore rules. Full design in
+[`SPECS/commands/ignore-rules.md`](../../SPECS/commands/ignore-rules.md). The
+parts that constrain future edits:
+
+- **Both token kinds, no guard.** All five ignore rules operations are on the
+  repository-token whitelist. Don't add a guard unless the whitelist changes.
+- **Verbs are flags, scopes are filters.** `ignore-rules --delete` acts on what
+  `--search`, `--sources` and `--tools` match, as `issues --ignore` does. Single
+  rules go through `ignore-rule <id>`. Don't add nested subcommands.
+- **`--tools --delete` removes tools, not rules.** A rule left with no tools is
+  deleted. A rule for every tool is never touched, because the API's tool filter
+  matches it too and deleting it would unignore the path for every tool.
+- **`--add` infers the type with `toRule`** from `utils/import-ignore-rules.ts`,
+  so a pattern becomes the same rule as in `tools --import`. Keep the two on one
+  function.
+- **Codacy defaults are never deleted or looked up by ID.** They have no ID.
+  Deletes and the single-rule lookup fetch only `user` and `autoconfig`.
+- **`AlreadyExists` is only a success when the stored rule covers the tools.**
+  The API keys it on path and type alone, so `checkExisting` reads the stored
+  rules and compares tools. Adding the same rule twice must exit 0, and a rule
+  for other tools must exit 1.
+- **Filters can't be empty.** `parseToolList` and `parseSearch` refuse empty
+  values, because an empty filter is no filter and `--delete -y` would take
+  every stored rule.
+- **Tool names never fail a change.** `ToolCatalog.names()` falls back to UUIDs.
+- **The single-rule delete looks the rule up first.** The API skips unknown IDs
+  without an error, so sending the delete blind would report success for a typo.
+- Shared helpers (fetch every page, tool names, table, card, JSON shape, option
+  parsers) live in `utils/ignore-rules.ts`.

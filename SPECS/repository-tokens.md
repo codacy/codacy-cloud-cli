@@ -78,16 +78,16 @@ else it is rejected as if no token had been sent.
 | `listRepositoryCommits` | GET | `repository`, `repository --reanalyze*` |
 | `configureTool` | PATCH | `tool`, `pattern`, `tools --import` |
 | `updateRepositoryToolPatterns` | PATCH | `patterns`, `tools --import` |
-| `addRepositoryIgnoreRules` | POST | `tools --import` |
+| `addRepositoryIgnoreRules` | POST | `tools --import`, `ignore-rules --add` |
 | `reanalyzeCommitById` | POST | `repository --reanalyze*` |
 | `getRepositoryLanguages` | GET | — |
 | `getRepository` | GET | — |
 | `listIgnoredFiles` | GET | — |
 | `searchAiInventoryCategories` | POST | — |
-| `listRepositoryIgnoreRules` | GET | `tools --import` |
-| `listRepositoryIgnoreRuleTools` | GET | — |
-| `updateRepositoryIgnoreRule` | PATCH | — |
-| `deleteRepositoryIgnoreRules` | POST | — |
+| `listRepositoryIgnoreRules` | GET | `tools --import`, `ignore-rules`, `ignore-rule` |
+| `listRepositoryIgnoreRuleTools` | GET | `ignore-rules`, `ignore-rule` |
+| `updateRepositoryIgnoreRule` | PATCH | `ignore-rule --tools/--all-tools/--reason` |
+| `deleteRepositoryIgnoreRules` | POST | `ignore-rules --delete`, `ignore-rule --delete` |
 
 `ToolsService.listTools` / `listPatterns` / `getPattern` are declared
 `security: []` in the spec — unauthenticated, so they work with any token or
@@ -101,6 +101,7 @@ none. `issues -T <name>` and the `issues -O` noise suggestions rely on this.
 | `issues` (list, all filters, `-O`) | ✅ |
 | `issues --ignore` / `--ignored` | ❌ refused |
 | `tools` (list, `--import`) | ✅ |
+| `ignore-rules`, `ignore-rule` | ✅ all modes |
 | `tools --import --force` | ❌ refused **when standards exist**; warns and continues when there are none (`--force` is then a no-op) |
 | `repository` (dashboard) | ⚠️ partial — pull requests + coverage reports skipped |
 | `repository --reanalyze` / `--reanalyze-and-wait` | ✅ |
