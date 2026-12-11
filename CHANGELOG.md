@@ -1,5 +1,15 @@
 # @codacy/codacy-cloud-cli
 
+## 1.18.0
+
+### Minor Changes
+
+- [#80](https://github.com/codacy/codacy-cloud-cli/pull/80) [`39608c4`](https://github.com/codacy/codacy-cloud-cli/commit/39608c4a6cbd33e563d1eb63c6a92f5b5e3a1250) Thanks [@manufacturist](https://github.com/manufacturist)! - New `ignore-rules` and `ignore-rule` commands manage a repository's ignore rules. `ignore-rules` lists them with their tools, source, matched files, reason and who added them, filtered by `--search`, `--sources` and `--tools`. `--add <pattern>` adds rules, for every tool or the `--tools` given, with an optional `--reason`, `--source` and `--dry-run`. `--delete` deletes the stored rules that match the filters, after a confirmation. With `--tools`, it removes those tools from each rule instead, deleting rules left with none. `ignore-rule <id>` shows one rule, changes its tools or reason, or deletes it. Both commands work with an account token or a repository token.
+
+### Patch Changes
+
+- [#82](https://github.com/codacy/codacy-cloud-cli/pull/82) [`f110739`](https://github.com/codacy/codacy-cloud-cli/commit/f1107390482016e58507bf2dde1ae74ec0892f99) Thanks [@manufacturist](https://github.com/manufacturist)! - Update undici to 6.29.2 to fix CVE-2026-141996, CVE-2026-141997, CVE-2026-139849 and CVE-2026-144348.
+
 ## 1.17.0
 
 ### Minor Changes
