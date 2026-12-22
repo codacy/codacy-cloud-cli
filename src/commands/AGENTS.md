@@ -599,7 +599,7 @@ parts that constrain future edits:
 
 ## standards / standard commands (`standards.ts`, `standard.ts`)
 
-An organization's coding standards, read-only for now. Full design in
+An organization's coding standards. Full design in
 [`SPECS/commands/standards.md`](../../SPECS/commands/standards.md). The parts
 that constrain future edits:
 
@@ -608,6 +608,11 @@ that constrain future edits:
 - **Never hide drafts silently.** `standards` lists live standards and says how
   many drafts it left out. Drafts are matched to a live standard by name
   (`draftsOf`), because the API gives no link between them.
+- **`standard` changes go plan, question, request.** `planUpdate` checks the
+  names and leaves out what is already in place, `--dry-run` stops after the
+  plan, and nothing is sent before a yes or `-y`. JSON output asks too.
+- **Links and the default setting apply to a live standard directly.** No draft
+  is needed and the ID stays. Drafts are refused.
 - **Find a standard with `resolveStandard`.** It takes a name or an ID, prefers
   live standards, and refuses an ambiguous name. Never pick one of several.
 - **Lists are complete.** Repositories and patterns are fetched to the last page
