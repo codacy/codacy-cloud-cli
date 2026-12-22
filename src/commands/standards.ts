@@ -90,7 +90,7 @@ function printStandards(
     console.log(renderTable(listed, standards, drafts));
     console.log(
       ansis.dim(
-        `\nRun 'codacy standard ${provider} ${org} <name or ID>' to see the tools and repositories of a coding standard.`,
+        `\nRun 'codacy standard ${provider} ${org}' with a name or ID to see the tools and repositories of a coding standard.`,
       ),
     );
   }
