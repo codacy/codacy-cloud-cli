@@ -1112,17 +1112,17 @@ function printPatternHeader(
 ): void {
   const p = cp.patternDefinition;
   const enabledIcon = patternIcon(enabled, enforcedByStandard);
-  const titleText = p.title ?? p.id;
+  const titleText = sanitizeText(p.title ?? p.id);
   const titleColored = enabled ? ansis.white(titleText) : ansis.dim(titleText);
   const recommendedStr = p.enabled ? ` | ${ansis.magenta("Recommended")}` : "";
 
   console.log(ansis.dim("─".repeat(40)));
   console.log(
-    `${enabledIcon} ${titleColored} ${ansis.dim(`(${p.id})`)}${recommendedStr}`,
+    `${enabledIcon} ${titleColored} ${ansis.dim(`(${sanitizeText(p.id)})`)}${recommendedStr}`,
   );
 
   if (enforcedByStandard) {
-    const names = cp.enabledBy.map((s) => s.name).join(", ");
+    const names = cp.enabledBy.map((s) => sanitizeText(s.name)).join(", ");
     console.log(`   ${ansis.dim(`Enforced by: ${names}`)}`);
   }
 }
@@ -1130,13 +1130,16 @@ function printPatternHeader(
 /** Metadata line (severity | category subcategory | languages | tags) + description. */
 function printPatternMeta(p: Pattern): void {
   const meta: string[] = [colorSeverity(p.severityLevel)];
-  meta.push(p.category + (p.subCategory ? ` ${ansis.dim(p.subCategory)}` : ""));
-  if (p.languages && p.languages.length > 0) meta.push(p.languages.join(", "));
-  if (p.tags && p.tags.length > 0) meta.push(p.tags.join(", "));
+  meta.push(
+    sanitizeText(p.category) +
+      (p.subCategory ? ` ${ansis.dim(sanitizeText(p.subCategory))}` : ""),
+  );
+  if (p.languages && p.languages.length > 0) meta.push(sanitizeText(p.languages.join(", ")));
+  if (p.tags && p.tags.length > 0) meta.push(sanitizeText(p.tags.join(", ")));
   console.log(`   ${meta.join(" | ")}`);
 
   if (p.description) {
-    console.log(`   ${ansis.dim(p.description)}`);
+    console.log(`   ${ansis.dim(sanitizeText(p.description))}`);
   }
 }
 
@@ -1144,10 +1147,10 @@ function printPatternMeta(p: Pattern): void {
 function printPatternDocs(p: Pattern): void {
   if (p.rationale) {
     console.log();
-    console.log(`   ${ansis.white("Why?")} ${ansis.dim(p.rationale)}`);
+    console.log(`   ${ansis.white("Why?")} ${ansis.dim(sanitizeText(p.rationale))}`);
   }
   if (p.solution) {
-    console.log(`   ${ansis.white("How to fix?")} ${ansis.dim(p.solution)}`);
+    console.log(`   ${ansis.white("How to fix?")} ${ansis.dim(sanitizeText(p.solution))}`);
   }
 }
 
@@ -1157,7 +1160,7 @@ function printPatternParams(cp: ConfiguredPattern): void {
   console.log();
   console.log("   Parameters:");
   for (const param of cp.parameters) {
-    console.log(`     - ${param.name} = ${param.value}`);
+    console.log(`     - ${sanitizeText(param.name)} = ${sanitizeText(param.value)}`);
   }
 }
 
@@ -1175,6 +1178,42 @@ export function printPatternCard(cp: ConfiguredPattern): void {
   printPatternMeta(cp.patternDefinition);
   printPatternDocs(cp.patternDefinition);
   printPatternParams(cp);
+}
+
+const PATTERN_SEVERITY_ORDER: Record<string, number> = {
+  Error: 0,
+  High: 1,
+  Warning: 2,
+  Info: 3,
+};
+
+function sortPatterns(patterns: ConfiguredPattern[]): ConfiguredPattern[] {
+  return [...patterns].sort((a, b) => {
+    const aSev = PATTERN_SEVERITY_ORDER[a.patternDefinition.severityLevel] ?? 99;
+    const bSev = PATTERN_SEVERITY_ORDER[b.patternDefinition.severityLevel] ?? 99;
+    if (aSev !== bSev) return aSev - bSev;
+
+    const aRec = a.patternDefinition.enabled ? 0 : 1;
+    const bRec = b.patternDefinition.enabled ? 0 : 1;
+    if (aRec !== bRec) return aRec - bRec;
+
+    return (a.patternDefinition.title ?? a.patternDefinition.id).localeCompare(
+      b.patternDefinition.title ?? b.patternDefinition.id,
+    );
+  });
+}
+
+/** Pattern cards, most severe first. Shared by `patterns` and `standard --tool`. */
+export function printPatternCards(patterns: ConfiguredPattern[]): void {
+  const sorted = sortPatterns(patterns);
+  for (const cp of sorted) {
+    printPatternCard(cp);
+  }
+  if (sorted.length > 0) {
+    console.log(ansis.dim("─".repeat(40)));
+  } else {
+    console.log(ansis.dim("No patterns found."));
+  }
 }
 
 /**

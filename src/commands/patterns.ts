@@ -12,22 +12,14 @@ import {
 } from "../utils/output";
 import {
   findToolByName,
-  printPatternCard,
+  printPatternCards,
   configFileNotice,
   CONFIG_FILE_LOCKED_MESSAGE,
   PATTERN_JSON_FIELDS,
 } from "../utils/formatting";
 import { strictBooleanOption } from "../utils/options";
 import { AnalysisService } from "../api/client/services/AnalysisService";
-import { ConfiguredPattern } from "../api/client/models/ConfiguredPattern";
 import { SeverityLevel } from "../api/client/models/SeverityLevel";
-
-const SEVERITY_ORDER: Record<string, number> = {
-  Error: 0,
-  High: 1,
-  Warning: 2,
-  Info: 3,
-};
 
 const SEVERITY_NORMALIZE: Record<string, SeverityLevel> = {
   critical: "Error",
@@ -109,34 +101,6 @@ async function handleBulkUpdate(args: BulkUpdateArgs): Promise<void> {
   args.spinner.succeed(
     `${pastVerb} matching ${args.toolName} patterns. ${totalEnabled}/${totalPatterns} patterns now enabled.`,
   );
-}
-
-function sortPatterns(patterns: ConfiguredPattern[]): ConfiguredPattern[] {
-  return [...patterns].sort((a, b) => {
-    const aSev = SEVERITY_ORDER[a.patternDefinition.severityLevel] ?? 99;
-    const bSev = SEVERITY_ORDER[b.patternDefinition.severityLevel] ?? 99;
-    if (aSev !== bSev) return aSev - bSev;
-
-    const aRec = a.patternDefinition.enabled ? 0 : 1;
-    const bRec = b.patternDefinition.enabled ? 0 : 1;
-    if (aRec !== bRec) return aRec - bRec;
-
-    return (a.patternDefinition.title ?? a.patternDefinition.id).localeCompare(
-      b.patternDefinition.title ?? b.patternDefinition.id,
-    );
-  });
-}
-
-function printPatternCards(patterns: ConfiguredPattern[]): void {
-  const sorted = sortPatterns(patterns);
-  for (const cp of sorted) {
-    printPatternCard(cp);
-  }
-  if (sorted.length > 0) {
-    console.log(ansis.dim("─".repeat(40)));
-  } else {
-    console.log(ansis.dim("No patterns found."));
-  }
 }
 
 function parseFilters(opts: Record<string, any>) {

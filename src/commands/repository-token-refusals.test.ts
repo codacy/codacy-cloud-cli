@@ -22,17 +22,21 @@ import { registerFindingsCommand } from "./findings";
 import { registerFindingCommand } from "./finding";
 import { registerImagesCommand } from "./images";
 import { registerImageCommand } from "./image";
+import { registerStandardsCommand } from "./standards";
+import { registerStandardCommand } from "./standard";
 import { AccountService } from "../api/client/services/AccountService";
 import { AnalysisService } from "../api/client/services/AnalysisService";
 import { RepositoryService } from "../api/client/services/RepositoryService";
 import { SecurityService } from "../api/client/services/SecurityService";
 import { SbomService } from "../api/client/services/SbomService";
+import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
 
 vi.mock("../api/client/services/AccountService");
 vi.mock("../api/client/services/AnalysisService");
 vi.mock("../api/client/services/RepositoryService");
 vi.mock("../api/client/services/SecurityService");
 vi.mock("../api/client/services/SbomService");
+vi.mock("../api/client/services/CodingStandardsService");
 vi.mock("../api/client/services/CoverageService");
 vi.mock("../api/client/services/FileService");
 vi.mock("../api/client/services/ToolsService");
@@ -169,6 +173,18 @@ const ACCOUNT_ONLY_COMMANDS = [
       "--tag", "1.2.3", "--upload", "./sbom.json",
     ],
     neverCalled: () => SbomService.uploadImageSbom,
+  },
+  {
+    name: "standards",
+    register: registerStandardsCommand,
+    argv: ["standards", "gh", "test-org"],
+    neverCalled: () => CodingStandardsService.listCodingStandards,
+  },
+  {
+    name: "standard",
+    register: registerStandardCommand,
+    argv: ["standard", "gh", "test-org", "Backend"],
+    neverCalled: () => CodingStandardsService.listCodingStandards,
   },
 ] as const;
 

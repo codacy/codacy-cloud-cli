@@ -62,6 +62,7 @@ Codacy accepts repository tokens on a **limited set of repository-scoped operati
 | `repository`, `repository --reanalyze` | `repository --add`/`--remove`/`--follow`/`--unfollow`/`--link-standard`/`--unlink-standard` |
 | | `pull-request`, `pull-requests`, `ls`, `file`, `directories`, `findings`, `finding` |
 | | `images`, `image` |
+| | `standards`, `standard` |
 
 `codacy repository` works, but omits the pull request section — that endpoint doesn't accept repository tokens. In `--output json` it marks it as `"unavailable": ["pullRequests"]`, so a consumer can tell "none" apart from "couldn't look". Everything else, including the coverage status, is available.
 
@@ -159,6 +160,8 @@ Supported providers: GitHub (`gh`), GitLab (`gl`), Bitbucket (`bb`).
 | `pattern [provider] [org] [repo] <tool> <id>` | Show a pattern, or enable, disable, or set parameters for it |
 | `ignore-rules [provider] [org] [repo]` | List a repository's ignore rules, add rules, or delete the rules that match the filters |
 | `ignore-rule [provider] [org] [repo] <id>` | Show an ignore rule, change its tools or reason, or delete it |
+| `standards <provider> <org>` | List the coding standards of an organization |
+| `standard <provider> <org> <standard>` | Show a coding standard with its tools, patterns and linked repositories |
 | `images <provider> <org>` | List Docker images with SBOMs uploaded to an organization |
 | `image <provider> <org> <image>` | List an image's tags, show one tag, upload an SBOM, or delete tags (one, all, or all but the newest n) |
 
