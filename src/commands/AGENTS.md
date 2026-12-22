@@ -610,8 +610,9 @@ that constrain future edits:
   (`draftsOf`), because the API gives no link between them.
 - **Find a standard with `resolveStandard`.** It takes a name or an ID, prefers
   live standards, and refuses an ambiguous name. Never pick one of several.
-- **Lists are complete.** Repositories and patterns are fetched to the last page,
-  so there is no pagination warning. The screen cuts long name lists and says how
+- **Lists are complete.** Repositories and patterns are fetched to the last page
+  with `fetchAllPages` (`utils/pagination.ts`, shared with `file`), so there is no
+  pagination warning. The screen cuts long name lists and says how
   many are left. JSON has all of them.
 - **Total patterns come from `counts.categories`.** A pattern has one category
   but can have several languages and tags, so those lists add up to more.

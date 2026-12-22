@@ -2,6 +2,7 @@ import ansis from "ansis";
 import { ToolCatalog } from "./ignore-rules";
 import { mapWithConcurrency } from "./repo-tree";
 import { pickDeep } from "./output";
+import { fetchAllPages } from "./pagination";
 import { sanitizeText } from "./sanitize";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
 import type { CodingStandard } from "../api/client/models/CodingStandard";
@@ -95,20 +96,18 @@ export async function fetchStandardRepositories(
   organization: string,
   standardId: number,
 ): Promise<string[]> {
-  const names: string[] = [];
-  let cursor: string | undefined;
-  do {
-    const response = await CodingStandardsService.listCodingStandardRepositories(
+  const repositories = await fetchAllPages((cursor) =>
+    CodingStandardsService.listCodingStandardRepositories(
       provider,
       organization,
       standardId,
       cursor,
       PAGE_SIZE,
-    );
-    names.push(...response.data.map((r) => r.name));
-    cursor = response.pagination?.cursor;
-  } while (cursor);
-  return names.sort((a, b) => a.localeCompare(b));
+    ),
+  );
+  return repositories
+    .map((r) => r.name)
+    .sort((a, b) => a.localeCompare(b));
 }
 
 /** The tools a standard turns on, with their pattern counts, sorted by name. */
@@ -158,10 +157,8 @@ export async function fetchEnabledPatterns(
   standardId: number,
   toolUuid: string,
 ): Promise<ConfiguredPattern[]> {
-  const patterns: ConfiguredPattern[] = [];
-  let cursor: string | undefined;
-  do {
-    const response = await CodingStandardsService.listCodingStandardPatterns(
+  return fetchAllPages((cursor) =>
+    CodingStandardsService.listCodingStandardPatterns(
       provider,
       organization,
       standardId,
@@ -177,11 +174,8 @@ export async function fetchEnabledPatterns(
       undefined,
       cursor,
       PAGE_SIZE,
-    );
-    patterns.push(...response.data);
-    cursor = response.pagination?.cursor;
-  } while (cursor);
-  return patterns;
+    ),
+  );
 }
 
 /** The fields `--output json` promises for a standard, in both commands. */
