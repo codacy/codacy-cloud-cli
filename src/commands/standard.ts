@@ -45,6 +45,7 @@ import {
   summarize,
 } from "../utils/coding-standard-links";
 import { createStandard } from "./standard-create";
+import { deleteStandard } from "./standard-delete";
 import { editStandard } from "./standard-edit";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
 import { ApiError } from "../api/client/core/ApiError";
@@ -55,6 +56,7 @@ interface Options {
   create?: string;
   fromRepository?: string;
   fromStandard?: string;
+  delete?: boolean;
   tool?: string;
   rename?: string;
   languages?: string[];
@@ -95,7 +97,7 @@ export function registerStandardCommand(program: Command) {
   program
     .command("standard")
     .alias("std")
-    .description("Show, create or edit a coding standard, link or unlink repositories, or set it as default")
+    .description("Show, create, edit or delete a coding standard, link or unlink repositories, or set it as default")
     .argument("<provider>", "git provider (gh, gl, or bb)")
     .argument("<organization>", "organization name")
     .argument("[standard]", "coding standard name or ID (leave it out with --create)")
@@ -118,6 +120,8 @@ export function registerStandardCommand(program: Command) {
     .option("-K, --unlink-repos <repositories>", "unlink these repositories from the coding standard (comma-separated names)", listOption("repository"))
     .option("-S, --set-default", "apply the coding standard to repositories added from now on")
     .option("-U, --unset-default", "stop applying the coding standard to repositories added from now on")
+    // `-D` is --delete in other commands, but --disable-pattern here.
+    .option("-x, --delete", "delete the coding standard permanently, and its drafts")
     .option("--dry-run", "show what would change, change nothing")
     .option("-y, --skip-confirmation", "skip the confirmation prompt")
     .addOption(repositoryTokenOption())
@@ -138,6 +142,7 @@ Examples:
   $ codacy standard gh my-org --create "Python baseline" --languages Python --link-repos api,billing
   $ codacy standard gh my-org --create "Services" --from-repository api --dry-run
   $ codacy standard gh my-org --create "Backend strict" --from-standard "Backend"
+  $ codacy standard gh my-org "Backend" --delete --dry-run
 
 Find pattern IDs:
   $ codacy standard gh my-org "Backend" --tool bandit             # patterns that are on in the coding standard
@@ -162,6 +167,8 @@ Find pattern IDs:
           throw new Error(
             `Name a coding standard, or use --create to make one. Run 'codacy standards ${sanitizeText(provider)} ${sanitizeText(organization)}' to see the names and IDs.`,
           );
+        } else if (options.delete) {
+          await deleteStandard(org, nameOrId, options, json);
         } else if (isEdit(options)) {
           await editStandard(provider, organization, nameOrId, options, json);
         } else if (isUpdate(options)) {
@@ -221,7 +228,15 @@ function rejectIncoherentCreate(nameOrId: string | undefined, o: Options): void 
   }
 }
 
+function rejectIncoherentDelete(o: Options): void {
+  const others = [o.create, o.fromRepository, o.fromStandard, o.tool, o.parameter];
+  if (isEdit(o) || isUpdate(o) || others.some((value) => value !== undefined)) {
+    throw new Error("--delete only works with --dry-run and --skip-confirmation.");
+  }
+}
+
 function rejectIncoherentOptions(nameOrId: string | undefined, o: Options): void {
+  if (o.delete) return rejectIncoherentDelete(o);
   rejectIncoherentCreate(nameOrId, o);
   if (o.create !== undefined) return;
   if (o.setDefault && o.unsetDefault) {
@@ -234,7 +249,7 @@ function rejectIncoherentOptions(nameOrId: string | undefined, o: Options): void
   }
   if (!changes && (o.dryRun || o.skipConfirmation)) {
     throw new Error(
-      `${o.dryRun ? "--dry-run" : "--skip-confirmation"} only applies to a change, such as --enable-tool or --link-repos.`,
+      `${o.dryRun ? "--dry-run" : "--skip-confirmation"} only applies to a change, such as --enable-tool, --link-repos or --delete.`,
     );
   }
 }

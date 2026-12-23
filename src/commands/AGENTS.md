@@ -597,7 +597,7 @@ parts that constrain future edits:
 - Shared helpers (fetch every page, tool names, table, card, JSON shape, option
   parsers) live in `utils/ignore-rules.ts`.
 
-## standards / standard commands (`standards.ts`, `standard.ts`, `standard-edit.ts`, `standard-create.ts`)
+## standards / standard commands (`standards.ts`, `standard.ts`, `standard-edit.ts`, `standard-create.ts`, `standard-delete.ts`)
 
 An organization's coding standards. Full design in
 [`SPECS/commands/standards.md`](../../SPECS/commands/standards.md). The parts
@@ -626,6 +626,8 @@ that constrain future edits:
 - **`--create` publishes a new draft, but `--from-standard` duplicates and renames**
   (`utils/coding-standard-create.ts`). A draft made from a standard replaces it when
   it is published.
+- **Deleting a live standard also deletes its drafts.** Warn with `printDraftWarning`.
+  `--delete` is `-x`, because `-D` is `--disable-pattern`.
 - **A repository copy has only the repository's own settings.** Codacy leaves out what
   comes from its standards, so `--from-repository` refuses a repository that follows one.
 - **The API ignores unknown tools, patterns, parameters and languages without an error.**
