@@ -1265,6 +1265,18 @@ export function findToolByName(
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function matchTools(tools: Tool[], input: string): Tool[] {
+  const lower = input.toLowerCase();
+  const exact =
+    tools.find((t) => t.name.toLowerCase() === lower) ??
+    tools.find((t) => t.shortName.toLowerCase() === lower);
+  if (exact) return [exact];
+
+  return tools.filter((t) =>
+    [t.name, t.shortName, t.prefix].some((value) => value?.toLowerCase().includes(lower)),
+  );
+}
+
 /**
  * Resolve a list of tool inputs (UUIDs or name strings) to UUIDs.
  *
@@ -1272,6 +1284,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * 1. Exact match (case-insensitive) on tool.name
  * 2. Exact match (case-insensitive) on tool.shortName
  * 3. Substring search (case-insensitive) on name, shortName, and prefix — only if exactly one tool matches
+ * 4. The same again with hyphens as spaces, as in {@link findToolByName}
  *
  * The fetchTools callback is only called when at least one input is not a UUID.
  */
@@ -1290,30 +1303,8 @@ export async function resolveToolUuids(
 
     allTools ??= await fetchTools();
 
-    const lower = input.toLowerCase();
-
-    // Exact match on name
-    const nameMatch = allTools.find((t) => t.name.toLowerCase() === lower);
-    if (nameMatch) {
-      uuids.push(nameMatch.uuid);
-      continue;
-    }
-
-    // Exact match on shortName
-    const shortMatch = allTools.find((t) => t.shortName.toLowerCase() === lower);
-    if (shortMatch) {
-      uuids.push(shortMatch.uuid);
-      continue;
-    }
-
-    // Substring search on name, shortName, and prefix
-    const matches = allTools.filter((t) => {
-      return (
-        t.name.toLowerCase().includes(lower) ||
-        t.shortName.toLowerCase().includes(lower) ||
-        (t.prefix?.toLowerCase().includes(lower))
-      );
-    });
+    let matches = matchTools(allTools, input);
+    if (matches.length === 0) matches = matchTools(allTools, input.replace(/-/g, " "));
 
     if (matches.length === 1) {
       uuids.push(matches[0].uuid);
