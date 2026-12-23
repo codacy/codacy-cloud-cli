@@ -1,12 +1,12 @@
 # `standards` / `standard`
 
-Status: ✅ List, show, link, set default, and edit done — [OD-1563](https://linear.app/codacy/issue/OD-1563)
+Status: ✅ List, show, create, link, set default, and edit done — [OD-1563](https://linear.app/codacy/issue/OD-1563)
 
 An organization's coding standards. Until these commands, the CLI could only link
 a standard to a repository or unlink it (`repository --link-standard <id>`), and
-nothing could list the IDs. `standards` is read-only. `standard` can link and
-unlink repositories, change the default setting, and edit tools, patterns, the
-name and languages. Creating a standard comes in a later pull request of OD-1563.
+nothing could list the IDs. `standards` is read-only. `standard` can create a
+standard, link and unlink repositories, change the default setting, and edit
+tools, patterns, the name and languages.
 
 ## API
 
@@ -24,10 +24,12 @@ repository-token whitelist, so both commands call `resolveAccountAuth`.
 | `listOrganizationRepositories` | `standard --link-repos` / `--unlink-repos`, with `filter=AllSynced`, one search per name (10 at a time) |
 | `applyCodingStandardToRepositories` | `standard --link-repos` / `--unlink-repos`, one request for both lists |
 | `setDefaultCodingStandard` | `standard --set-default` / `--unset-default` |
-| `createCodingStandard` | an edit, with `sourceCodingStandard`: copies the standard to a draft |
+| `createCodingStandard` | an edit, with `sourceCodingStandard`: copies the standard to a draft. `--create` with `--languages` or `--from-repository`: makes the draft of the new standard |
+| `duplicateCodingStandard` | `standard --create --from-standard` |
+| `getRepository`, `listRepositoryTools` | `standard --create --from-repository` |
 | `updateCodingStandardToolConfiguration` | an edit, once per changed tool. Drafts only |
-| `promoteDraftCodingStandard` | an edit: publishes the draft |
-| `getCodingStandard`, `deleteCodingStandard` | an edit that failed: deletes its draft |
+| `promoteDraftCodingStandard` | an edit and `--create`: publishes the draft |
+| `getCodingStandard`, `deleteCodingStandard` | an edit or `--create` that failed: deletes what it made |
 
 ## `standards <provider> <organization>` (alias `stds`)
 
@@ -53,9 +55,9 @@ shows too. The per-tool overview returns only the patterns it can list. In a tes
 organization, 8 of 10 standards had equal numbers and two old ones differed
 (1,775 against 1,772, and 2,771 against 2,704). Don't "fix" this in the CLI.
 
-## `standard <provider> <organization> <standard>` (alias `std`)
+## `standard <provider> <organization> [standard]` (alias `std`)
 
-`<standard>` is a name or an ID.
+`[standard]` is a name or an ID. Every use needs it, except `--create`.
 
 | Option | Description |
 |---|---|
@@ -65,8 +67,11 @@ organization, 8 of 10 standards had equal numbers and two old ones differed
 | `-E, --enable-pattern <patterns>` | turn on these patterns (comma-separated IDs, repeatable) |
 | `-D, --disable-pattern <patterns>` | turn off these patterns |
 | `-p, --parameter <name=value>` | set a parameter of the one pattern in `--enable-pattern` (repeatable) |
+| `-c, --create <name>` | create a standard (1 to 128 characters). Needs exactly one of the next two flags or `--languages` |
+| `-r, --from-repository <repository>` | with `--create`: copy the languages, tools and patterns of this repository |
+| `-f, --from-standard <standard>` | with `--create`: copy this standard (name or ID) |
 | `-n, --rename <name>` | change the name (1 to 128 characters) |
-| `-l, --languages <languages>` | set the languages, replacing the current ones (comma-separated, repeatable) |
+| `-l, --languages <languages>` | set the languages, replacing the current ones (comma-separated, repeatable). With `--create`: start with Codacy's defaults for them |
 | `-L, --link-repos <repositories>` | link these repositories (comma-separated names, repeatable) |
 | `-K, --unlink-repos <repositories>` | unlink these repositories (comma-separated names, repeatable) |
 | `-S, --set-default` | apply the standard to repositories added from now on |
@@ -211,6 +216,50 @@ is on. The request must leave out every `enabled` field, or the API answers 500.
 | The publish answers 5xx, or nothing | Nothing is deleted. The publish can still have worked, and the draft is then the live standard. The error says how to check |
 | The draft is gone (404) | Someone else published another draft of the same standard, which deletes this one. The error says to run the command again |
 
+### Creating
+
+`--create` takes the new name and one starting point. It can be combined with
+`--link-repos`, `--set-default`, `--dry-run` and `-y`. Every other change is an edit
+of the new standard, in a second command. The preview lists the languages and the
+tools that will be on, and writes nothing.
+
+| Starting point | What the standard gets | How |
+|---|---|---|
+| `--languages` | Codacy's default tools and patterns for the languages | draft, publish |
+| `--from-repository` | The repository's languages, tools and patterns | draft with `sourceRepository`, publish |
+| `--from-standard` | The languages, tools and patterns of the standard. No repositories, not default | duplicate, then rename through an edit |
+
+There are no preset levels like in the app. A standard made that way has an entry
+for every tool in every language, so it controls tools that the user never chose.
+
+- **`--from-repository` refuses a repository that follows a standard.** Codacy copies
+  the repository's own settings and ignores what comes from its standards
+  (`getToolStatusFromProjectSettings` in the engine). The copy would differ from what
+  the repository uses. The error names the standards that can be copied instead.
+- **The repository is looked up first.** The API answers an unknown one with a
+  standard that has the defaults, and no error.
+- **A tool's configuration file isn't copied.** The preview lists the tools that use one.
+- **`--from-standard` can't use `sourceCodingStandard`.** Publishing that draft would
+  replace the original. `duplicateCodingStandard` makes a live copy named "Copy of ...",
+  and `applyEdit` renames it. The edit also keeps off the tools that are newer than the
+  original. So the copy is live under the other name for a moment, without repositories.
+- A compliance standard can't be copied: an organization has one of each type.
+- A name in use is refused in a dry run too. The limit of standards isn't in the API,
+  so only the real command finds it.
+
+Repositories and the default setting are sent after the publish, to the live standard,
+so Codacy reports the repositories that it couldn't link.
+
+**After an error:**
+
+| When | What happens |
+|---|---|
+| Codacy refuses to make the draft or the copy (4xx) | Nothing was made. The API's reason is printed |
+| Making the draft or the copy answers 5xx, or nothing | Codacy may have left one. The error says how to check. Codacy also answers 500 to a copy at the limit |
+| The publish or the rename is refused | The draft and the copy are deleted |
+| The publish answers 5xx, or nothing | Nothing is deleted. The error gives the ID to check, and the copy that can be left |
+| Linking or the default setting fails | The standard stays. The error gives its ID and says what is missing |
+
 ### Finding a standard
 
 1. A number that is the ID of a standard, live or draft.
@@ -238,10 +287,14 @@ Names matter because an edited standard gets a new ID.
   (`{ id, toolUuid, tool, enabled?, parameters? }`), and with those flags `name` and
   `languages` (`{ add, remove }`). `standard.id` is the old ID and
   `newId` the one to use after the update.
+- `standard --create`: `{ standard: { name }, dryRun, applied, source, languages, tools, repositories, isDefault, newId?, failed?, aborted? }`.
+  `source` has `repository` or `standardId`, and is empty with `--languages`. `tools` has
+  `{ uuid, name }` for the tools that are on.
 
 ## Tests
 
 `standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (73) +
-`coding-standards.test.ts` (11) + 4 refusal cases in
-`repository-token-refusals.test.ts` = 152. `standard-edit.test.ts` runs against a
-fake that keeps state and copies what Codacy does by itself in a draft.
+`standard-create.test.ts` (43) + `coding-standards.test.ts` (11) + 5 refusal cases in
+`repository-token-refusals.test.ts` = 196. `standard-edit.test.ts` and
+`standard-create.test.ts` run against a fake that keeps state and copies what Codacy
+does by itself in a draft.

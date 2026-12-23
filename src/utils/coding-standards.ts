@@ -243,7 +243,7 @@ export function printStandardHeader(
 
 /** Prints the JSON document of a change. `extra` says how it ended. */
 export const planReporter =
-  (standard: CodingStandard, dryRun: boolean, plan: object) =>
+  (standard: Partial<Pick<CodingStandard, "id" | "name">>, dryRun: boolean, plan: object) =>
   (extra: object = {}): void =>
     printJson({
       standard: pickDeep(standard, ["id", "name"]),

@@ -198,6 +198,12 @@ const ACCOUNT_ONLY_COMMANDS = [
     argv: ["standard", "gh", "test-org", "Backend", "--disable-tool", "pylint", "-y"],
     neverCalled: () => CodingStandardsService.createCodingStandard,
   },
+  {
+    name: "standard --create",
+    register: registerStandardCommand,
+    argv: ["standard", "gh", "test-org", "--create", "Backend", "--languages", "Python", "-y"],
+    neverCalled: () => CodingStandardsService.createCodingStandard,
+  },
 ] as const;
 
 function createProgram(register: (program: Command) => void): Command {
