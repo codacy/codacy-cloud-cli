@@ -6,6 +6,7 @@ import pluralize from "pluralize";
 import { repositoryTokenOption, resolveAccountAuth } from "../utils/auth";
 import { errorReason, handleError } from "../utils/error";
 import { createTable, getOutputFormat, pickDeep, printJson } from "../utils/output";
+import { fetchAllPages } from "../utils/pagination";
 import { sanitizeText } from "../utils/sanitize";
 import { resolveRepoArgs } from "../utils/resolve-repo-args";
 import {
@@ -30,7 +31,6 @@ import { CodeBlockLine } from "../api/client/models/CodeBlockLine";
 import { CommitIssue } from "../api/client/models/CommitIssue";
 import { FileClone } from "../api/client/models/FileClone";
 import { FileInformationWithAnalysis } from "../api/client/models/FileInformationWithAnalysis";
-import { PaginationInfo } from "../api/client/models/PaginationInfo";
 import { ApiError } from "../api/client/core/ApiError";
 
 /**
@@ -98,22 +98,6 @@ export function resolveFilePath(input: string, autoDetected: boolean): string {
     throw new Error(`Path '${trimmed}' is outside the repository.`);
   }
   return normalizeRepoPath(joined);
-}
-
-/** Fetch every page of a cursor-paginated endpoint. */
-async function fetchAllPages<T>(
-  fetchPage: (
-    cursor: string | undefined,
-  ) => Promise<{ data: T[]; pagination?: PaginationInfo }>,
-): Promise<T[]> {
-  const all: T[] = [];
-  let cursor: string | undefined;
-  do {
-    const response = await fetchPage(cursor);
-    all.push(...response.data);
-    cursor = response.pagination?.cursor;
-  } while (cursor);
-  return all;
 }
 
 /**

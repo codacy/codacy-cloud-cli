@@ -596,3 +596,33 @@ parts that constrain future edits:
   without an error, so sending the delete blind would report success for a typo.
 - Shared helpers (fetch every page, tool names, table, card, JSON shape, option
   parsers) live in `utils/ignore-rules.ts`.
+
+## standards / standard commands (`standards.ts`, `standard.ts`)
+
+An organization's coding standards. Full design in
+[`SPECS/commands/standards.md`](../../SPECS/commands/standards.md). The parts
+that constrain future edits:
+
+- **Account token only.** No coding standard operation is on the
+  repository-token whitelist.
+- **Never hide drafts silently.** `standards` lists live standards and says how
+  many drafts it left out. Drafts are matched to a live standard by name
+  (`draftsOf`), because the API gives no link between them.
+- **A 403 on the tools or repositories is not a failure in `standard`.** Members
+  without organization Write get the counts and a line that says so
+  (`unavailable` in JSON). Every other error still fails.
+- **`standard` changes go plan, question, request.** `planUpdate` checks the
+  names and leaves out what is already in place, `--dry-run` stops after the
+  plan, and nothing is sent before a yes or `-y`. JSON output asks too.
+- **Links and the default setting apply to a live standard directly.** No draft
+  is needed and the ID stays. Drafts are refused.
+- **Find a standard with `resolveStandard`.** It takes a name or an ID, prefers
+  live standards, and refuses an ambiguous name. Never pick one of several.
+- **Lists are complete.** Repositories and patterns are fetched to the last page
+  with `fetchAllPages` (`utils/pagination.ts`, shared with `file`), so there is no
+  pagination warning. The screen cuts long name lists and says how
+  many are left. JSON has all of them.
+- **Total patterns come from `counts.categories`.** A pattern has one category
+  but can have several languages and tags, so those lists add up to more.
+- Shared helpers live in `utils/coding-standards.ts`. The pattern cards are
+  `printPatternCards` in `utils/formatting.ts`, shared with `patterns`.
