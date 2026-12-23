@@ -3,6 +3,7 @@ import ansis from "ansis";
 import pluralize from "pluralize";
 import {
   EditPlan,
+  EditRequest,
   Edits,
   PatternChange,
   applyEdit,
@@ -18,18 +19,10 @@ import {
 } from "../utils/coding-standards";
 import { createTable } from "../utils/output";
 import { sanitizeText } from "../utils/sanitize";
-import type { ConfiguredParameter } from "../api/client/models/ConfiguredParameter";
 
 // The part of `standard` that changes the name, languages, tools and patterns.
 
-interface EditOptions {
-  rename?: string;
-  languages?: string[];
-  enableTools?: string[];
-  disableTools?: string[];
-  enablePatterns?: string[];
-  disablePatterns?: string[];
-  parameter?: ConfiguredParameter[];
+interface EditOptions extends EditRequest {
   dryRun?: boolean;
   skipConfirmation?: boolean;
 }
@@ -42,15 +35,9 @@ export async function editStandard(
   json: boolean,
 ): Promise<void> {
   const checking = ora("Checking the changes...").start();
-  const plan = await planEdit(provider, organization, nameOrId, {
-    name: options.rename,
-    languages: options.languages,
-    enableTools: options.enableTools ?? [],
-    disableTools: options.disableTools ?? [],
-    enablePatterns: options.enablePatterns ?? [],
-    disablePatterns: options.disablePatterns ?? [],
-    parameters: options.parameter ?? [],
-  }).finally(() => checking.stop());
+  const plan = await planEdit(provider, organization, nameOrId, options).finally(() =>
+    checking.stop(),
+  );
 
   const { standard, changes, unchanged } = plan;
   const dryRun = Boolean(options.dryRun);

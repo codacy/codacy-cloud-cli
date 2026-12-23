@@ -21,15 +21,16 @@ repository-token whitelist, so both commands call `resolveAccountAuth`.
 | `listCodingStandardRepositories` | `standard` (every page) |
 | `listCodingStandardPatterns` | `standard --tool` (every page, `enabled=true`) |
 | `listTools` | `standard`, for tool names. In an edit also for languages, prefixes and what is on by default |
-| `listOrganizationRepositories` | `standard --link-repos` / `--unlink-repos`, with `filter=AllSynced`, one search per name (10 at a time) |
+| `listOrganizationRepositories` | `standard --link-repos` / `--unlink-repos`, with `filter=AllSynced`, one search per name (10 at a time). An edit: with the languages of the standard, until every linked repository is found |
 | `applyCodingStandardToRepositories` | `standard --link-repos` / `--unlink-repos`, one request for both lists |
 | `setDefaultCodingStandard` | `standard --set-default` / `--unset-default` |
+| `getPattern` | an edit, for a pattern that is newer than the standard |
 | `createCodingStandard` | an edit, with `sourceCodingStandard`: copies the standard to a draft. `--create` with `--languages` or `--from-repository`: makes the draft of the new standard |
 | `duplicateCodingStandard` | `standard --create --from-standard` |
 | `getRepository`, `listRepositoryTools` | `standard --create --from-repository` |
 | `updateCodingStandardToolConfiguration` | an edit, once per changed tool. Drafts only |
 | `promoteDraftCodingStandard` | an edit and `--create`: publishes the draft |
-| `getCodingStandard`, `deleteCodingStandard` | an edit or `--create` that failed: deletes what it made |
+| `getCodingStandard`, `deleteCodingStandard` | an edit or `--create` that failed: checks if the draft is live, and deletes it if not |
 
 ## `standards <provider> <organization>` (alias `stds`)
 
@@ -191,7 +192,7 @@ their own.
 **Someone else can change the standard during the edit.** Codacy copies the links
 when it makes the draft, and publishing doesn't merge later ones. `checkDraft`
 compares the draft with the live standard just before the publish, and stops if a
-repository would be unlinked or linked again. The app doesn't check this. A change
+repository would be unlinked or linked again without the preview showing it. The app doesn't check this. A change
 in the moment between the check and the publish is still lost: only the API can
 prevent that.
 
@@ -210,10 +211,12 @@ is on. The request must leave out every `enabled` field, or the API answers 500.
 
 | When | What happens |
 |---|---|
+| Making the draft answers 409 | The name is in use: someone else just published an update, or two live standards share the name. The error says both |
 | Making the draft answers 5xx, or nothing | Codacy may have left a draft. The error says how to check |
 | Before the publish | The draft is deleted. The live standard wasn't touched |
-| The publish answers 4xx | The same, after checking that the draft is still a draft |
-| The publish answers 5xx, or nothing | Nothing is deleted. The publish can still have worked, and the draft is then the live standard. The error says how to check |
+| The publish answers with an error, or nothing | The standard is read again. If it is live, the publish worked and the command succeeds |
+| It is still a draft after a 4xx | The draft is deleted |
+| It is still a draft after a 5xx or nothing, or it can't be read | Nothing is deleted, because the publish can still be running. The error says how to check |
 | The draft is gone (404) | Someone else published another draft of the same standard, which deletes this one. The error says to run the command again |
 
 ### Creating
@@ -245,7 +248,8 @@ for every tool in every language, so it controls tools that the user never chose
   original. So the copy is live under the other name for a moment, without repositories.
 - A compliance standard can't be copied: an organization has one of each type.
 - A name in use is refused in a dry run too. The limit of standards isn't in the API,
-  so only the real command finds it.
+  so only the real command finds it. Nor does a dry run with `--languages` find out that
+  a member may not create standards, because everything it reads needs only Read.
 
 Repositories and the default setting are sent after the publish, to the live standard,
 so Codacy reports the repositories that it couldn't link.
@@ -255,9 +259,9 @@ so Codacy reports the repositories that it couldn't link.
 | When | What happens |
 |---|---|
 | Codacy refuses to make the draft or the copy (4xx) | Nothing was made. The API's reason is printed |
-| Making the draft or the copy answers 5xx, or nothing | Codacy may have left one. The error says how to check. Codacy also answers 500 to a copy at the limit |
-| The publish or the rename is refused | The draft and the copy are deleted |
-| The publish answers 5xx, or nothing | Nothing is deleted. The error gives the ID to check, and the copy that can be left |
+| Making the draft or the copy answers 5xx, or nothing | Codacy may have left one. The error says how to check |
+| The publish fails | As in an edit (`publishDraft`) |
+| The rename of a copy fails | The copy stays under the name Codacy gave it, as in the app. The error gives its name and ID |
 | Linking or the default setting fails | The standard stays. The error gives its ID and says what is missing |
 
 ### Finding a standard
@@ -293,8 +297,8 @@ Names matter because an edited standard gets a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (73) +
-`standard-create.test.ts` (43) + `coding-standards.test.ts` (11) + 5 refusal cases in
-`repository-token-refusals.test.ts` = 196. `standard-edit.test.ts` and
+`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (77) +
+`standard-create.test.ts` (44) + `coding-standards.test.ts` (11) + 5 refusal cases in
+`repository-token-refusals.test.ts` = 201. `standard-edit.test.ts` and
 `standard-create.test.ts` run against a fake that keeps state and copies what Codacy
 does by itself in a draft.
