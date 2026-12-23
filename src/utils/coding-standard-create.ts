@@ -202,7 +202,7 @@ async function copyStandard(
     return await applyEdit(provider, organization, plan);
   } catch (err) {
     throw new Error(
-      `Codacy made the copy as ${sanitizeText(copy.name)} (ID ${copy.id}), but didn't finish renaming it to ${sanitizeText(name)}. ${reasonOf(err)}. If the copy is still there, run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${copy.id} --rename "${sanitizeText(name)}"' to finish.`,
+      `Codacy made the copy as ${sanitizeText(copy.name)} (ID ${copy.id}), but didn't finish renaming it to ${sanitizeText(name)}. ${reasonOf(err)}. If the copy is still there, run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${copy.id} --rename <name>' to finish.`,
     );
   }
 }
