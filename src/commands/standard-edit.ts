@@ -135,7 +135,7 @@ function printEdit(
   if (drafts > 0 && !isEmptyEdit(changes)) {
     print(
       ansis.yellow(
-        `${sanitizeText(standard.name)} has ${pluralize("open draft", drafts, true)} (${drafts === 1 ? "ID" : "IDs"} ${plan.draftIds.join(", ")}). This update can delete ${drafts === 1 ? "it" : "them"}.\n`,
+        `${sanitizeText(standard.name)} has ${pluralize("open draft", drafts, true)} (${drafts === 1 ? "ID" : "IDs"} ${plan.draftIds.join(", ")}). This update will delete ${drafts === 1 ? "it" : "them"}.\n`,
       ),
     );
   }

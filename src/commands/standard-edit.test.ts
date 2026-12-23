@@ -339,7 +339,7 @@ describe("standard command: editing tools and patterns", () => {
       standards.push({ ...structuredClone(get(10)), id: 11, isDraft: true, source: 10 });
     });
 
-    const warning = "Backend has 1 open draft (ID 11). This update can delete it.";
+    const warning = "Backend has 1 open draft (ID 11). This update will delete it.";
 
     it("warns before the question, and continues after a yes", async () => {
       vi.mocked(confirmAction).mockImplementation(async () => {

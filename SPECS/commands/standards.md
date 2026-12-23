@@ -159,7 +159,9 @@ prefix are searched one by one.
 **Open drafts get a warning before the question.** Publishing deletes every draft
 made from the same standard, also other people's. The app doesn't mention this. The
 API doesn't say which standard a draft came from, so the warning goes by name: a
-renamed draft is missed, and an unrelated draft with the same name is counted. With
+renamed draft is missed. It says "will delete" because Codacy refuses a new draft
+with the name of a live standard, unless the draft comes from that standard. A
+draft made before the standard was published is the rare exception. With
 `-y` the warning is printed and the edit continues. JSON has the IDs in `draftIds`.
 
 **A compliance standard (the AI policy) only takes parameters.** Codacy decides what
