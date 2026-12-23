@@ -193,9 +193,9 @@ const ACCOUNT_ONLY_COMMANDS = [
     neverCalled: () => CodingStandardsService.applyCodingStandardToRepositories,
   },
   {
-    name: "standard --disable-tool",
+    name: "standard --disable-tools",
     register: registerStandardCommand,
-    argv: ["standard", "gh", "test-org", "Backend", "--disable-tool", "pylint", "-y"],
+    argv: ["standard", "gh", "test-org", "Backend", "--disable-tools", "pylint", "-y"],
     neverCalled: () => CodingStandardsService.createCodingStandard,
   },
   {

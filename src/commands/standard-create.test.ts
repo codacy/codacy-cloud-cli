@@ -432,7 +432,7 @@ describe("standard command: creating", () => {
     [["--create", "X"], "--create needs exactly one of"],
     [["--create", "X", "--languages", "Go", "--from-standard", "Backend"], "--create needs exactly one of"],
     [["Backend", "--create", "X", "--languages", "Go"], "--create takes the name of the new coding standard."],
-    [["--create", "X", "--languages", "Go", "--enable-tool", "lizard"], "--create only works with --link-repos and --set-default."],
+    [["--create", "X", "--languages", "Go", "--enable-tools", "lizard"], "--create only works with --link-repos and --set-default."],
     [["--create", "X", "--languages", "Go", "--rename", "Y"], "--create only works with"],
     [["--create", "X", "--languages", "Go", "--unlink-repos", "api"], "--create only works with"],
     [["--create", "X", "--languages", "Go", "--tool", "lizard"], "--create only works with"],
