@@ -274,7 +274,8 @@ The short flag is `-x`, because `-D` turns off patterns here.
   the tools that no other standard covers. The app says the same.
 - **Deleting a live standard deletes the drafts made from it**, also other people's
   (`ON DELETE CASCADE` on `source_standard_id`). The app doesn't mention this. The
-  command warns as in an edit, and matches the drafts by name for the same reason.
+  command warns as in an edit, and matches the drafts by name for the same reason. It can miss
+  a renamed draft, so the preview always says that the drafts go too.
 - **A draft is read again just before the delete.** Publishing keeps the ID, so it can be
   a live standard by the time the user says yes. The command then stops.
 - Deleting a draft changes nothing else. The app doesn't show drafts, so this is the

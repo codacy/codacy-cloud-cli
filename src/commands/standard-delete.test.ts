@@ -69,7 +69,7 @@ describe("standard command: deleting", () => {
     const output = await run("backend", "--delete");
     expect(output).toMatch(/Backend \(ID 10\) \| Default/);
     expect(output).toMatch(/Repositories\s+2: api, billing/);
-    expect(output).toContain("This coding standard will be deleted permanently.");
+    expect(output).toContain("This coding standard and any drafts made from it will be deleted permanently.");
     expect(output).toContain("Its repositories go back to their own settings for tools that no other coding standard covers.");
     expect(output).toContain("Repositories added from now on won't use it.");
     expect(output).toContain("Backend has 2 open drafts (IDs 11, 12). Codacy will delete them.");

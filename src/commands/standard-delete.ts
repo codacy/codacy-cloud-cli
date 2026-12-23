@@ -102,7 +102,7 @@ function printDelete(
   print(`${table.toString()}\n`);
   print(
     [
-      "This coding standard will be deleted permanently.",
+      "This coding standard and any drafts made from it will be deleted permanently.",
       ...(repositories.length > 0
         ? ["Its repositories go back to their own settings for tools that no other coding standard covers."]
         : []),
