@@ -1,5 +1,21 @@
 # @codacy/codacy-cloud-cli
 
+## 1.19.0
+
+### Minor Changes
+
+- [#89](https://github.com/codacy/codacy-cloud-cli/pull/89) [`985794f`](https://github.com/codacy/codacy-cloud-cli/commit/985794f6c2dbd5d04033c41e705eaccdd59124cf) Thanks [@claudiacodacy](https://github.com/claudiacodacy)! - `standard --create <name>` creates a coding standard. It starts with Codacy's defaults for the languages in `--languages`, the settings of a repository with `--from-repository`, or a copy of another coding standard with `--from-standard`. `--link-repos` and `--set-default` work in the same command. The command shows the languages and tools first, and asks before it creates anything.
+
+- [#89](https://github.com/codacy/codacy-cloud-cli/pull/89) [`985794f`](https://github.com/codacy/codacy-cloud-cli/commit/985794f6c2dbd5d04033c41e705eaccdd59124cf) Thanks [@claudiacodacy](https://github.com/claudiacodacy)! - `standard --delete` (`-x`) deletes a coding standard or a draft permanently. The command first shows the linked repositories and warns about the drafts that Codacy deletes with it, and then asks.
+
+- [#86](https://github.com/codacy/codacy-cloud-cli/pull/86) [`657b9f5`](https://github.com/codacy/codacy-cloud-cli/commit/657b9f59cf3197f6fe75793cda03666dd57c1ec9) Thanks [@claudiacodacy](https://github.com/claudiacodacy)! - `standard` can now edit the tools and patterns of a coding standard. `--enable-tools`, `--disable-tools`, `--enable-patterns` and `--disable-patterns` turn them on and off, and `--parameter` sets a pattern's parameters. The command shows what will change, including the repositories that Codacy unlinks, and asks before it does it. An edited coding standard gets a new ID, which the command prints. Codacy deletes the coding standard's other drafts in an edit, so the command warns you if it finds any.
+
+- [#83](https://github.com/codacy/codacy-cloud-cli/pull/83) [`61d0ba1`](https://github.com/codacy/codacy-cloud-cli/commit/61d0ba1ff9c54e04e43c5af26123425ac6483319) Thanks [@claudiacodacy](https://github.com/claudiacodacy)! - `standard` can now change a coding standard. `--link-repos` and `--unlink-repos` link and unlink repositories by name, and `--set-default` and `--unset-default` change whether repositories added from now on use it. The command shows what will change and asks before it does it. `--dry-run` shows the changes without making them, and `--skip-confirmation` skips the question.
+
+- [#83](https://github.com/codacy/codacy-cloud-cli/pull/83) [`61d0ba1`](https://github.com/codacy/codacy-cloud-cli/commit/61d0ba1ff9c54e04e43c5af26123425ac6483319) Thanks [@claudiacodacy](https://github.com/claudiacodacy)! - New `standards` and `standard` commands show an organization's coding standards. `standards` lists the live ones with their languages, tools, patterns, linked repositories and open drafts, and `--drafts` lists the drafts. `standard <name or ID>` shows one coding standard with its languages, linked repositories, and enabled tools with their pattern counts. `standard <name or ID> --tool <tool>` lists the patterns a tool has enabled. Both commands need an account token. Pattern cards, also in `patterns` and `pattern`, now neutralize terminal control characters.
+
+- [#88](https://github.com/codacy/codacy-cloud-cli/pull/88) [`aeeb573`](https://github.com/codacy/codacy-cloud-cli/commit/aeeb57395e9fb804e23ed8ef28f09d862e8ffb3f) Thanks [@claudiacodacy](https://github.com/claudiacodacy)! - `standard` can now change the name and languages of a coding standard with `--rename` and `--languages`. `--languages` replaces the current languages. Before it asks, the command shows the tools that Codacy adds and removes with the languages, and the repositories that it unlinks.
+
 ## 1.18.0
 
 ### Minor Changes
