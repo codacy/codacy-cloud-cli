@@ -133,7 +133,7 @@ async function showStandard(
   else printToolCounts(standard);
   if (unavailable.length > 0) {
     console.log(
-      ansis.dim(`\nYour account can't see the names of the ${unavailable.join(" and ")} in this coding standard.`),
+      ansis.dim(`\nYour account doesn't have permissions to see the names of the ${unavailable.join(" and ")} in this coding standard.`),
     );
   }
 }
