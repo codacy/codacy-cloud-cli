@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Command } from "commander";
 import { registerStandardCommand } from "./standard";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
+import { ApiError } from "../api/client/core/ApiError";
 import { ToolsService } from "../api/client/services/ToolsService";
 import { consoleOutput } from "../test-support";
 
@@ -99,6 +100,69 @@ describe("standard command", () => {
   });
 
   afterEach(() => exit.mockRestore());
+
+  const apiError = (status: number, message: string) =>
+    new ApiError(
+      { method: "GET", url: "/x" } as any,
+      { url: "/x", ok: false, status, statusText: "Error", body: { message } } as any,
+      "Error",
+    );
+
+  describe("for an organization member who can only list standards", () => {
+    beforeEach(() => {
+      const forbidden = apiError(403, "No Write permission on Organization");
+      api.listCodingStandardTools.mockRejectedValue(forbidden as any);
+      api.listCodingStandardRepositories.mockRejectedValue(forbidden as any);
+    });
+
+    it("shows the languages, the drafts and the counts", async () => {
+      const output = await run("Backend");
+      expect(output).toContain("Backend (ID 10) | Default");
+      expect(output).toMatch(/Languages\s+2: Java, Python/);
+      expect(output).toMatch(/Repositories\s+2/);
+      expect(output).toMatch(/Drafts\s+1 with the same name/);
+      expect(output).toMatch(/Enabled tools\s+2/);
+      expect(output).toMatch(/Enabled patterns\s+70/);
+      expect(output).toContain(
+        "Your account can't see the names of the repositories and tools in this coding standard.",
+      );
+      // `--tool` needs the same permission.
+      expect(output).not.toContain("--tool");
+    });
+
+    it("keeps the arrays in JSON and says what is unavailable", async () => {
+      const json = JSON.parse(await run("Backend", "--output", "json"));
+      expect(json.standard.meta.linkedRepositoriesCount).toBe(2);
+      expect(json).toMatchObject({
+        repositories: [],
+        tools: [],
+        unavailable: ["repositories", "tools"],
+      });
+    });
+
+    it("fails with the API's message for --tool", async () => {
+      await expect(run("Backend", "--tool", "bandit")).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("No Write permission on Organization (HTTP 403)");
+    });
+  });
+
+  it("shows the tools when only the repositories are forbidden", async () => {
+    api.listCodingStandardRepositories.mockRejectedValue(apiError(403, "No") as any);
+    const output = await run("Backend");
+    expect(output).toContain("Bandit");
+    expect(output).toContain("Your account can't see the names of the repositories in this");
+  });
+
+  it("still fails on any other error", async () => {
+    api.listCodingStandardRepositories.mockRejectedValue(apiError(500, "Server trouble") as any);
+    await expect(run("Backend")).rejects.toThrow("process.exit called");
+    expect(errors()).toContain("Server trouble");
+    expect(console.log).not.toHaveBeenCalled();
+  });
+
+  it("leaves `unavailable` out of JSON when everything loads", async () => {
+    expect(JSON.parse(await run("Backend", "--output", "json"))).not.toHaveProperty("unavailable");
+  });
 
   const errors = () => vi.mocked(console.error).mock.calls.flat().join("\n");
 
