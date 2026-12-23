@@ -204,58 +204,91 @@ async function planPatterns(
     throw new Error(`--enable-pattern and --disable-pattern both name ${list(inBoth)}.`);
   }
 
-  // Codacy ignores an unknown pattern without an error, so look up every one.
-  const found = new Map<string, { toolUuid: string; pattern: ConfiguredPattern }>();
-  await mapWithConcurrency([...enable, ...disable], CONCURRENCY, async (id) => {
-    for (const toolUuid of toolsThatCanHave(id, [...current.keys()], catalog)) {
+  const found = await findPatterns(
+    provider,
+    organization,
+    standard,
+    [...enable, ...disable],
+    [...current.keys()],
+    catalog,
+  );
+  const plans = found.map(({ id, toolUuid, pattern }) =>
+    planPattern(
+      { id, toolUuid, tool: catalog.get(toolUuid)?.name ?? toolUuid },
+      pattern,
+      enable.includes(id),
+      enable.includes(id) ? request.parameters : [],
+    ),
+  );
+  const changes = plans.flatMap((p) => p.change ?? []);
+  if (changes.some((p) => p.enabled !== undefined)) refuseCompliance(standard);
+
+  const isOn = (uuid: string) =>
+    toolChanges.find((t) => t.uuid === uuid)?.enabled ?? current.get(uuid);
+  const offTools = [...new Set(changes.filter((p) => !isOn(p.toolUuid)).map((p) => p.tool))];
+  if (offTools.length > 0) {
+    throw new Error(
+      `The patterns of ${list(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. Add --enable-tool to change them.`,
+    );
+  }
+  return { changes, unchanged: plans.flatMap((p) => p.unchanged ?? []) };
+}
+
+/** Split what is asked of one pattern into what changes and what is in place. */
+function planPattern(
+  target: { id: string; toolUuid: string; tool: string },
+  pattern: ConfiguredPattern,
+  enabled: boolean,
+  requested: ConfiguredParameter[],
+): { change?: PatternChange; unchanged?: PatternChange } {
+  const [newParameters, sameParameters] = splitParameters(pattern, requested);
+  const switches = pattern.enabled !== enabled;
+  const part = (hasSwitch: boolean, parameters: ConfiguredParameter[]) =>
+    hasSwitch || parameters.length > 0
+      ? {
+          ...target,
+          ...(hasSwitch && { enabled }),
+          ...(parameters.length > 0 && { parameters }),
+        }
+      : undefined;
+  return {
+    change: part(switches, newParameters),
+    unchanged: part(!switches, sameParameters),
+  };
+}
+
+interface FoundPattern {
+  id: string;
+  toolUuid: string;
+  pattern: ConfiguredPattern;
+}
+
+/** Codacy ignores an unknown pattern without an error, so look up every one. */
+async function findPatterns(
+  provider: string,
+  organization: string,
+  standard: CodingStandard,
+  ids: string[],
+  toolUuids: string[],
+  catalog: Map<string, Tool>,
+): Promise<FoundPattern[]> {
+  const found = new Map<string, FoundPattern>();
+  await mapWithConcurrency(ids, CONCURRENCY, async (id) => {
+    for (const toolUuid of toolsThatCanHave(id, toolUuids, catalog)) {
       const pattern = await findPattern(provider, organization, standard.id, toolUuid, id);
       if (pattern) {
-        found.set(id, { toolUuid, pattern });
+        found.set(id, { id, toolUuid, pattern });
         return;
       }
     }
   });
-  const missing = [...enable, ...disable].filter((id) => !found.has(id));
+  const missing = ids.filter((id) => !found.has(id));
   if (missing.length > 0) {
     throw new Error(
       `${pluralize("Pattern", missing.length)} not found in ${sanitizeText(standard.name)}: ${list(missing)}. Pattern IDs are case-sensitive.`,
     );
   }
-
-  const changes: PatternChange[] = [];
-  const unchanged: PatternChange[] = [];
-  const offTools = new Set<string>();
-  for (const id of [...enable, ...disable]) {
-    const { toolUuid, pattern } = found.get(id)!;
-    const change = { id, toolUuid, tool: catalog.get(toolUuid)?.name ?? toolUuid };
-    const enabled = enable.includes(id);
-    const [newParameters, sameParameters] = splitParameters(pattern, enabled ? request.parameters : []);
-    const switches = pattern.enabled !== enabled;
-
-    if (switches || newParameters.length > 0) {
-      const toolOn = toolChanges.find((t) => t.uuid === toolUuid)?.enabled ?? current.get(toolUuid);
-      if (!toolOn) offTools.add(change.tool);
-      changes.push({
-        ...change,
-        ...(switches && { enabled }),
-        ...(newParameters.length > 0 && { parameters: newParameters }),
-      });
-    }
-    if (!switches || sameParameters.length > 0) {
-      unchanged.push({
-        ...change,
-        ...(!switches && { enabled }),
-        ...(sameParameters.length > 0 && { parameters: sameParameters }),
-      });
-    }
-  }
-  if (changes.some((p) => p.enabled !== undefined)) refuseCompliance(standard);
-  if (offTools.size > 0) {
-    throw new Error(
-      `The patterns of ${list([...offTools])} can't be changed while the ${pluralize("tool", offTools.size)} ${offTools.size === 1 ? "is" : "are"} off. Add --enable-tool to change them.`,
-    );
-  }
-  return { changes, unchanged };
+  return ids.flatMap((id) => found.get(id) ?? []);
 }
 
 /** Tools whose patterns can have this ID. Some tools have no prefix to go by. */

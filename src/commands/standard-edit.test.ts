@@ -151,12 +151,12 @@ describe("standard command: editing tools and patterns", () => {
     api.listCodingStandardRepositories.mockImplementation((async (_p: string, _o: string, id: number) => ({
       data: get(id).repositories.map((name, i) => ({ repositoryId: i, name })),
     })) as any);
+    // The search is the ninth argument.
     api.listCodingStandardPatterns.mockImplementation((async (
-      _p: string, _o: string, id: number, tool: string,
-      _l: string, _c: string, _s: string, _t: string, search: string,
+      _p: string, _o: string, id: number, tool: string, ...filters: string[]
     ) => ({
       data: Object.entries(get(id).tools[tool].patterns)
-        .filter(([patternId]) => patternId.includes(search))
+        .filter(([patternId]) => patternId.includes(filters[4]))
         .map(([patternId, { enabled, parameters }]) => ({
           enabled,
           parameters: Object.entries(parameters).map(([name, value]) => ({ name, value })),

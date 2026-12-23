@@ -145,10 +145,7 @@ const isUpdate = (o: Options): boolean =>
 const isEdit = (o: Options): boolean =>
   Boolean(o.enableTool || o.disableTool || o.enablePattern || o.disablePattern);
 
-function rejectIncoherentOptions(o: Options): void {
-  if (o.setDefault && o.unsetDefault) {
-    throw new Error("--set-default and --unset-default can't be used together.");
-  }
+function rejectIncoherentEdit(o: Options): void {
   if (o.parameter && new Set(o.enablePattern).size !== 1) {
     throw new Error("--parameter needs --enable-pattern with one pattern. A pattern that is already on stays on.");
   }
@@ -159,6 +156,13 @@ function rejectIncoherentOptions(o: Options): void {
   if (isEdit(o) && isUpdate(o)) {
     throw new Error("Change tools and patterns in one command, and repositories and the default setting in another.");
   }
+}
+
+function rejectIncoherentOptions(o: Options): void {
+  if (o.setDefault && o.unsetDefault) {
+    throw new Error("--set-default and --unset-default can't be used together.");
+  }
+  rejectIncoherentEdit(o);
   const changes = isEdit(o) || isUpdate(o);
   if (changes && o.tool !== undefined) {
     throw new Error("--tool only shows patterns. It can't be combined with a change.");
