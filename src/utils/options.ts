@@ -43,3 +43,14 @@ export function strictBooleanOption(flag: string) {
     );
   };
 }
+
+/** Split a `name=value` option value. Only the first `=` separates. */
+export function parseNameValue(param: string): { name: string; value: string } {
+  const eqIdx = param.indexOf("=");
+  if (eqIdx < 1) {
+    throw new InvalidArgumentError(
+      `Invalid parameter format "${param}". Use name=value format.`,
+    );
+  }
+  return { name: param.slice(0, eqIdx), value: param.slice(eqIdx + 1) };
+}

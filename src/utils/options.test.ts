@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { InvalidArgumentError } from "commander";
-import { parseBooleanOption, strictBooleanOption } from "./options";
+import { parseBooleanOption, parseNameValue, strictBooleanOption } from "./options";
 
 describe("parseBooleanOption", () => {
   it('coerces "true" to true', () => {
@@ -50,5 +50,18 @@ describe("strictBooleanOption", () => {
     expect(() => parse("eslint")).toThrow(/expected "true" or "false"/);
     expect(() => parse("eslint")).toThrow(/"eslint"/);
     expect(() => parse("eslint")).toThrow(/--matches-stack/);
+  });
+});
+
+describe("parseNameValue", () => {
+  it("splits at the first =", () => {
+    expect(parseNameValue("format=a=b")).toEqual({ name: "format", value: "a=b" });
+    expect(parseNameValue("format=")).toEqual({ name: "format", value: "" });
+  });
+
+  it("refuses a value without a name or without =", () => {
+    // Commander prints this error. Any other type would be a stack trace.
+    expect(() => parseNameValue("max")).toThrow(InvalidArgumentError);
+    expect(() => parseNameValue("=5")).toThrow('Invalid parameter format "=5". Use name=value format.');
   });
 });

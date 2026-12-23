@@ -3,6 +3,7 @@ import ora from "ora";
 import ansis from "ansis";
 import { repositoryTokenOption, resolveAuth } from "../utils/auth";
 import { handleError } from "../utils/error";
+import { parseNameValue } from "../utils/options";
 import { resolveRepoArgs } from "../utils/resolve-repo-args";
 import { getOutputFormat, pickDeep, printJson } from "../utils/output";
 import { AnalysisService } from "../api/client/services/AnalysisService";
@@ -16,6 +17,7 @@ import {
 } from "../utils/formatting";
 import { ConfigureToolBody } from "../api/client/models/ConfigureToolBody";
 import { ConfigurePattern } from "../api/client/models/ConfigurePattern";
+import type { ConfiguredParameter } from "../api/client/models/ConfiguredParameter";
 
 export function registerPatternCommand(program: Command) {
   program
@@ -174,18 +176,8 @@ Examples:
         }
 
         // Parse name=value parameters
-        const parameters = opts.parameter.map((param: string) => {
-          const eqIdx = param.indexOf("=");
-          if (eqIdx === -1) {
-            throw new Error(
-              `Invalid parameter format "${param}". Use name=value format.`,
-            );
-          }
-          return {
-            name: param.slice(0, eqIdx),
-            value: param.slice(eqIdx + 1),
-          };
-        });
+        const parameters: ConfiguredParameter[] =
+          opts.parameter.map(parseNameValue);
 
         const patternConfig: ConfigurePattern = {
           id: patternId,

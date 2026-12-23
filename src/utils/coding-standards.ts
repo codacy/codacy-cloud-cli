@@ -1,7 +1,9 @@
 import ansis from "ansis";
+import { formatExactCount } from "./formatting";
 import { ToolCatalog } from "./ignore-rules";
+import { confirmAction } from "./prompt";
 import { mapWithConcurrency } from "./repo-tree";
-import { pickDeep } from "./output";
+import { pickDeep, printJson } from "./output";
 import { fetchAllPages } from "./pagination";
 import { sanitizeText } from "./sanitize";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
@@ -13,6 +15,8 @@ const PAGE_SIZE = 100;
 
 // One request per enabled tool, and a broad standard enables more than 30.
 const TOOL_CONCURRENCY = 10;
+
+const ABORT_HINT = "Pass --skip-confirmation (-y) to bypass this prompt in CI or scripts.";
 
 export const ACCOUNT_TOKEN_REASON =
   "coding standards are managed at the organization level";
@@ -90,6 +94,25 @@ export function resolveStandard(
   return matches[0];
 }
 
+/** Stops a change to a draft: it does nothing until someone publishes it. */
+export function refuseDraft(standard: CodingStandard): void {
+  if (!standard.isDraft) return;
+  throw new Error(
+    `${sanitizeText(standard.name)} (ID ${standard.id}) is a draft. Only live coding standards can be changed here.`,
+  );
+}
+
+/** @param flags the two flags, for the error */
+export function refuseInBoth(
+  flags: string,
+  a: string[],
+  b: string[],
+  nameOf = (item: string) => item,
+): void {
+  const inBoth = a.filter((item) => b.includes(item));
+  if (inBoth.length > 0) throw new Error(`${flags} both name ${allNames(inBoth.map(nameOf))}.`);
+}
+
 // Every page: the linked repositories are what a standard reaches.
 export async function fetchStandardRepositories(
   provider: string,
@@ -150,12 +173,14 @@ export async function fetchStandardTools(
   return tools.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Every page, so the list never looks complete when it isn't.
-export async function fetchEnabledPatterns(
+// Every page, so the list never looks complete when it isn't. The search matches
+// any part of a pattern.
+export async function fetchStandardPatterns(
   provider: string,
   organization: string,
   standardId: number,
   toolUuid: string,
+  { search, enabled }: { search?: string; enabled?: boolean },
 ): Promise<ConfiguredPattern[]> {
   return fetchAllPages((cursor) =>
     CodingStandardsService.listCodingStandardPatterns(
@@ -167,8 +192,8 @@ export async function fetchEnabledPatterns(
       undefined,
       undefined,
       undefined,
-      undefined,
-      true,
+      search,
+      enabled,
       undefined,
       undefined,
       undefined,
@@ -205,4 +230,68 @@ export function formatNameList(names: string[], max = 10): string {
   const shown = names.slice(0, max).map((n) => sanitizeText(n)).join(", ");
   const rest = names.length - max;
   return rest > 0 ? `${shown} ${ansis.dim(`and ${rest} more`)}` : shown;
+}
+
+export const allNames = (names: string[]): string => formatNameList(names, Infinity);
+
+export const withCount = (names: string[], max?: number): string =>
+  names.length === 0
+    ? formatNameList(names)
+    : `${formatExactCount(names.length)}: ${formatNameList(names, max)}`;
+
+export function printStandardHeader(
+  standard: CodingStandard,
+  print = console.log,
+): void {
+  const tags = [
+    ...(standard.isDraft ? [ansis.yellow("Draft")] : []),
+    ...(standard.isDefault ? [ansis.green("Default")] : []),
+  ];
+  print(
+    `\n${[`${ansis.bold(sanitizeText(standard.name))} ${ansis.dim(`(ID ${standard.id})`)}`, ...tags].join(" | ")}\n`,
+  );
+}
+
+/** Prints the JSON document of a change. `extra` says how it ended. */
+export const planReporter =
+  (standard: CodingStandard, dryRun: boolean, plan: object) =>
+  (extra: object = {}): void =>
+    printJson({
+      standard: pickDeep(standard, ["id", "name"]),
+      dryRun,
+      applied: false,
+      ...plan,
+      ...extra,
+    });
+
+/**
+ * Show a plan and ask. Returns true only when the changes can be sent. In every
+ * other case this has already printed the outcome.
+ */
+export async function confirmPlan(plan: {
+  json: boolean;
+  dryRun: boolean;
+  skipConfirmation: boolean;
+  isEmpty: boolean;
+  question: string;
+  print: (print: (text: string) => void) => void;
+  report: (extra?: object) => void;
+}): Promise<boolean> {
+  const { json, dryRun, skipConfirmation, isEmpty, question, print, report } = plan;
+  if (!json) print(console.log);
+
+  if (isEmpty || dryRun) {
+    if (json) report();
+    else if (isEmpty) console.log(ansis.dim("Nothing to change."));
+    else console.log(ansis.dim("Dry run — nothing was changed. Drop --dry-run to apply."));
+    return false;
+  }
+
+  // stdout is for the JSON document, so the plan goes next to the question.
+  if (json && !skipConfirmation) print(console.error);
+  if (skipConfirmation || (await confirmAction(question))) return true;
+
+  if (json) report({ aborted: true });
+  else console.log(ansis.dim(`Aborted — nothing was changed. ${ABORT_HINT}`));
+  return false;
 }

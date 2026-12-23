@@ -597,7 +597,7 @@ parts that constrain future edits:
 - Shared helpers (fetch every page, tool names, table, card, JSON shape, option
   parsers) live in `utils/ignore-rules.ts`.
 
-## standards / standard commands (`standards.ts`, `standard.ts`)
+## standards / standard commands (`standards.ts`, `standard.ts`, `standard-edit.ts`)
 
 An organization's coding standards. Full design in
 [`SPECS/commands/standards.md`](../../SPECS/commands/standards.md). The parts
@@ -616,6 +616,13 @@ that constrain future edits:
   plan, and nothing is sent before a yes or `-y`. JSON output asks too.
 - **Links and the default setting apply to a live standard directly.** No draft
   is needed and the ID stays. Drafts are refused.
+- **Tools and patterns change through a draft** (`utils/coding-standard-edit.ts`):
+  copy, change, read back, publish. The ID changes. The plan is made without a
+  draft, so a dry run writes nothing.
+- **Never delete a draft without checking `isDraft` first, and never after a 5xx
+  or a timeout on the publish.** A published draft is the live standard.
+- **The API ignores unknown tools, patterns and parameters without an error.**
+  Check them in the plan. Don't trust a 204.
 - **Find a standard with `resolveStandard`.** It takes a name or an ID, prefers
   live standards, and refuses an ambiguous name. Never pick one of several.
 - **Lists are complete.** Repositories and patterns are fetched to the last page
