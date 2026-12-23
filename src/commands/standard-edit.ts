@@ -25,10 +25,10 @@ import type { ConfiguredParameter } from "../api/client/models/ConfiguredParamet
 interface EditOptions {
   rename?: string;
   languages?: string[];
-  enableTool?: string[];
-  disableTool?: string[];
-  enablePattern?: string[];
-  disablePattern?: string[];
+  enableTools?: string[];
+  disableTools?: string[];
+  enablePatterns?: string[];
+  disablePatterns?: string[];
   parameter?: ConfiguredParameter[];
   dryRun?: boolean;
   skipConfirmation?: boolean;
@@ -45,10 +45,10 @@ export async function editStandard(
   const plan = await planEdit(provider, organization, nameOrId, {
     name: options.rename,
     languages: options.languages,
-    enableTools: options.enableTool ?? [],
-    disableTools: options.disableTool ?? [],
-    enablePatterns: options.enablePattern ?? [],
-    disablePatterns: options.disablePattern ?? [],
+    enableTools: options.enableTools ?? [],
+    disableTools: options.disableTools ?? [],
+    enablePatterns: options.enablePatterns ?? [],
+    disablePatterns: options.disablePatterns ?? [],
     parameters: options.parameter ?? [],
   }).finally(() => checking.stop());
 

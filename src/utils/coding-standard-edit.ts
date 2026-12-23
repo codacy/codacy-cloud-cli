@@ -290,7 +290,7 @@ async function planTools(
   }
   const inBoth = enable.filter((u) => disable.includes(u));
   if (inBoth.length > 0) {
-    throw new Error(`--enable-tool and --disable-tool both name ${allNames(inBoth.map(nameOf))}.`);
+    throw new Error(`--enable-tools and --disable-tools both name ${allNames(inBoth.map(nameOf))}.`);
   }
   // Codacy ignores a tool that isn't in the draft, without an error.
   const unsupported = enable.filter((uuid) => {
@@ -327,7 +327,7 @@ async function planPatterns(
   const disable = [...new Set(request.disablePatterns)];
   const inBoth = enable.filter((id) => disable.includes(id));
   if (inBoth.length > 0) {
-    throw new Error(`--enable-pattern and --disable-pattern both name ${allNames(inBoth)}.`);
+    throw new Error(`--enable-patterns and --disable-patterns both name ${allNames(inBoth)}.`);
   }
 
   const found = await findPatterns(
@@ -354,7 +354,7 @@ async function planPatterns(
   const offTools = [...new Set(needsTool.filter((p) => !states.get(p.toolUuid)).map((p) => p.tool))];
   if (offTools.length > 0) {
     throw new Error(
-      `The patterns of ${allNames(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. Add --enable-tool to change them.`,
+      `The patterns of ${allNames(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. Add --enable-tools to change them.`,
     );
   }
   return { changes, unchanged: plans.flatMap((p) => p.unchanged ?? []) };

@@ -60,11 +60,11 @@ organization, 8 of 10 standards had equal numbers and two old ones differed
 | Option | Description |
 |---|---|
 | `-t, --tool <tool>` | list the patterns this tool has enabled (tool name or UUID) |
-| `-e, --enable-tool <tools>` | turn on these tools (comma-separated names or UUIDs, repeatable) |
-| `-d, --disable-tool <tools>` | turn off these tools |
-| `-E, --enable-pattern <patterns>` | turn on these patterns (comma-separated IDs, repeatable) |
-| `-D, --disable-pattern <patterns>` | turn off these patterns |
-| `-p, --parameter <name=value>` | set a parameter of the one pattern in `--enable-pattern` (repeatable) |
+| `-e, --enable-tools <tools>` | turn on these tools (comma-separated names or UUIDs, repeatable) |
+| `-d, --disable-tools <tools>` | turn off these tools |
+| `-E, --enable-patterns <patterns>` | turn on these patterns (comma-separated IDs, repeatable) |
+| `-D, --disable-patterns <patterns>` | turn off these patterns |
+| `-p, --parameter <name=value>` | set a parameter of the one pattern in `--enable-patterns` (repeatable) |
 | `-n, --rename <name>` | change the name (1 to 128 characters) |
 | `-l, --languages <languages>` | set the languages, replacing the current ones (comma-separated, repeatable) |
 | `-L, --link-repos <repositories>` | link these repositories (comma-separated names, repeatable) |
@@ -171,7 +171,7 @@ their own.
 - **`--languages` replaces the list.** Most standards made in the app cover 57 or 58
   languages, so to add one to those the user has to name them all.
 - **Adding a language turns on its default tools**, as in the app. They are listed
-  under "Add tools". `--disable-tool` in the same command keeps one off. Other tools
+  under "Add tools". `--disable-tools` in the same command keeps one off. Other tools
   that are newer than the standard still stay off.
 - **Removing a language removes the tools that support none of the others**, with
   their settings, and unlinks the repositories that have none of them. Both are
