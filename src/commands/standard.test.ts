@@ -2,12 +2,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Command } from "commander";
 import { registerStandardCommand } from "./standard";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
+import { OrganizationService } from "../api/client/services/OrganizationService";
 import { ApiError } from "../api/client/core/ApiError";
+import { confirmAction } from "../utils/prompt";
 import { ToolsService } from "../api/client/services/ToolsService";
 import { consoleOutput } from "../test-support";
 
 vi.mock("../api/client/services/CodingStandardsService");
 vi.mock("../api/client/services/ToolsService");
+vi.mock("../api/client/services/OrganizationService");
+vi.mock("../utils/prompt", () => ({ confirmAction: vi.fn() }));
 vi.mock("../utils/credentials", () => ({ loadCredentials: vi.fn(() => null) }));
 const BANDIT = "11111111-1111-1111-1111-111111111111";
 const PYLINT = "22222222-2222-2222-2222-222222222222";
@@ -343,6 +347,283 @@ describe("standard command", () => {
     it("stops with an error when the tool isn't known", async () => {
       await expect(run("Backend", "--tool", "nope")).rejects.toThrow("process.exit called");
       expect(errors()).toContain('Tool "nope" not found.');
+    });
+  });
+
+  describe("changes", () => {
+    const known = ["api", "billing", "web", "docs", "web-old", "group/docs"];
+    const listRepositories = vi.mocked(OrganizationService, { deep: true })
+      .listOrganizationRepositories;
+    const link = ["--link-repos", "web,docs"];
+
+    beforeEach(() => {
+      // Linked now: api and billing.
+      listRepositories.mockImplementation(((
+        _p: string, _o: string, _cursor: string, _limit: number, search: string,
+      ) =>
+        Promise.resolve({
+          data: known.filter((name) => name.includes(search)).map((name) => ({ name })),
+        })) as any);
+      api.applyCodingStandardToRepositories.mockResolvedValue({
+        data: { successful: [], failed: [] },
+      } as any);
+      api.setDefaultCodingStandard.mockResolvedValue(undefined as any);
+      vi.mocked(confirmAction).mockResolvedValue(true);
+      process.exitCode = undefined;
+    });
+    afterEach(() => {
+      process.exitCode = undefined;
+    });
+
+    const nothingWritten = () => {
+      expect(api.applyCodingStandardToRepositories).not.toHaveBeenCalled();
+      expect(api.setDefaultCodingStandard).not.toHaveBeenCalled();
+    };
+
+    it("links and unlinks in one request, after showing the plan and asking", async () => {
+      const output = await run("Backend", ...link, "--unlink-repos", "api");
+
+      expect(output).toMatch(/Link\s+2: docs, web/);
+      expect(output).toMatch(/Unlink\s+1: api/);
+      expect(vi.mocked(confirmAction)).toHaveBeenCalledExactlyOnceWith(
+        "Update Backend: link 2 repositories, unlink 1 repository?",
+      );
+      expect(api.applyCodingStandardToRepositories).toHaveBeenCalledExactlyOnceWith(
+        "gh", "test-org", 10, { link: ["docs", "web"], unlink: ["api"] },
+      );
+      expect(api.setDefaultCodingStandard).not.toHaveBeenCalled();
+      expect(output).toContain("✓ Backend updated.");
+    });
+
+    it("writes nothing with --dry-run, also with -y", async () => {
+      const output = await run("Backend", ...link, "--unset-default", "--dry-run", "-y");
+      expect(output).toMatch(/Link\s+2: docs, web/);
+      expect(output).toMatch(/Default\s+Off\./);
+      expect(output).toContain("Dry run — nothing was changed.");
+      expect(confirmAction).not.toHaveBeenCalled();
+      nothingWritten();
+    });
+
+    it("writes nothing when the user declines", async () => {
+      vi.mocked(confirmAction).mockResolvedValue(false);
+      expect(await run("Backend", ...link)).toContain("Aborted — nothing was changed.");
+      nothingWritten();
+    });
+
+    it("skips the question with -y", async () => {
+      await run("Backend", ...link, "-y");
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(api.applyCodingStandardToRepositories).toHaveBeenCalledOnce();
+    });
+
+    it("sends only what changes, and names the rest", async () => {
+      const output = await run("Backend", "--link-repos", "api,web,web", "--unlink-repos", "docs", "-y");
+      expect(api.applyCodingStandardToRepositories.mock.calls[0][3]).toEqual({ link: ["web"], unlink: [] });
+      expect(output).toContain("Already linked: api");
+      expect(output).toContain("Not linked: docs");
+    });
+
+    it("adds up repeated flags", async () => {
+      await run("Backend", "-L", "web", "-L", "docs", "-K", "api", "-K", "billing", "-y");
+      expect(api.applyCodingStandardToRepositories.mock.calls[0][3]).toEqual({
+        link: ["docs", "web"],
+        unlink: ["api", "billing"],
+      });
+    });
+
+    it("shows the plan on stderr before asking with --output json", async () => {
+      vi.mocked(confirmAction).mockImplementation(async () => {
+        // The names must be there before the answer.
+        expect(errors()).toMatch(/Link\s+2: docs, web/);
+        expect(errors()).toContain("Already linked: api");
+        expect(console.log).not.toHaveBeenCalled();
+        return true;
+      });
+      const output = await run("Backend", "-L", "web,docs,api", "--output", "json");
+      expect(confirmAction).toHaveBeenCalledOnce();
+      expect(JSON.parse(output).applied).toBe(true);
+    });
+
+    it("prints no plan on stderr when it doesn't ask", async () => {
+      await run("Backend", ...link, "--output", "json", "-y");
+      await run("Backend", ...link, "--output", "json", "--dry-run");
+      expect(console.error).not.toHaveBeenCalled();
+    });
+
+    it("does nothing when everything is already in place", async () => {
+      const output = await run("Backend", "--link-repos", "api", "--set-default");
+      expect(output).toContain("Already linked: api");
+      expect(output).toContain("Already a default coding standard");
+      expect(output).toContain("Nothing to change.");
+      expect(confirmAction).not.toHaveBeenCalled();
+      nothingWritten();
+    });
+
+    it("lists every repository in the plan, however many", async () => {
+      const names = Array.from({ length: 15 }, (_, i) => `r${String(i).padStart(2, "0")}`);
+      known.push(...names);
+      const output = await run("Backend", "--link-repos", names.join(","), "--dry-run");
+      expect(output).toContain(names.join(", "));
+      expect(output).not.toContain("more");
+    });
+
+    it("unsets the default without reading any repository", async () => {
+      await run("Backend", "--unset-default", "-y");
+      expect(api.setDefaultCodingStandard).toHaveBeenCalledExactlyOnceWith(
+        "gh", "test-org", 10, { isDefault: false },
+      );
+      expect(api.applyCodingStandardToRepositories).not.toHaveBeenCalled();
+      expect(api.listCodingStandardRepositories).not.toHaveBeenCalled();
+    });
+
+    it("sets the default", async () => {
+      api.listCodingStandards.mockResolvedValue({ data: [{ ...backend, isDefault: false }] } as any);
+      expect(await run("Backend", "--set-default", "-y")).toMatch(/Default\s+On\./);
+      expect(api.setDefaultCodingStandard.mock.calls[0][3]).toEqual({ isDefault: true });
+    });
+
+    it("names every unknown repository, also in a dry run", async () => {
+      await expect(
+        run("Backend", "--link-repos", "web,nope", "--dry-run"),
+      ).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("Repository not found in test-org: nope.");
+      nothingWritten();
+    });
+
+    it("checks names against every repository in Codacy, so managers aren't blocked", async () => {
+      await run("Backend", "--link-repos", "web", "--dry-run");
+      expect(listRepositories).toHaveBeenCalledExactlyOnceWith(
+        "gh", "test-org", undefined, 100, "web", "AllSynced",
+      );
+    });
+
+    it("tells members that they need Write, before the name check", async () => {
+      api.listCodingStandardRepositories.mockRejectedValue(
+        apiError(403, "No Write permission on Organization") as any,
+      );
+      await expect(run("Backend", ...link, "--dry-run")).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("No Write permission on Organization");
+      expect(listRepositories).not.toHaveBeenCalled();
+    });
+
+    it("doesn't accept part of a name or another case", async () => {
+      await expect(
+        run("Backend", "--link-repos", "we,Web", "--dry-run"),
+      ).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("Repositories not found in test-org: we, Web.");
+      nothingWritten();
+    });
+
+    it("finds a name on a later page of the search", async () => {
+      listRepositories
+        .mockResolvedValueOnce({
+          data: [{ name: "web-old" }],
+          pagination: { cursor: "2" },
+        } as any)
+        .mockResolvedValueOnce({ data: [{ name: "web" }] } as any);
+      const output = await run("Backend", "--link-repos", "web", "--dry-run");
+      expect(output).toMatch(/Link\s+1: web/);
+      expect(listRepositories.mock.calls[1][2]).toBe("2");
+    });
+
+    it("searches for a valid part of a name with characters the search refuses", async () => {
+      const output = await run("Backend", "--link-repos", "group/docs", "--dry-run");
+      expect(listRepositories.mock.calls[0][4]).toBe("group");
+      expect(output).toMatch(/Link\s+1: group\/docs/);
+    });
+
+    it("doesn't report another API error as an unknown repository", async () => {
+      listRepositories.mockRejectedValue(apiError(500, "Server trouble") as any);
+      await expect(run("Backend", ...link, "-y")).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("Server trouble");
+      expect(errors()).not.toContain("not found");
+      nothingWritten();
+    });
+
+    it("refuses a repository in both lists", async () => {
+      await expect(
+        run("Backend", "--link-repos", "web", "--unlink-repos", "web,api", "-y"),
+      ).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("--link-repos and --unlink-repos both name web.");
+      nothingWritten();
+    });
+
+    it("refuses a draft", async () => {
+      await expect(run("11", ...link, "-y")).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("Backend (ID 11) is a draft.");
+      nothingWritten();
+    });
+
+    it("reports the repositories Codacy couldn't update, and exits 1", async () => {
+      api.applyCodingStandardToRepositories.mockResolvedValue({
+        data: { successful: ["docs"], failed: ["web"] },
+      } as any);
+      const output = await run("Backend", ...link, "-y");
+      expect(output).toContain("Codacy couldn't update these repositories: web.");
+      expect(output).not.toContain("✓");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("says the repositories changed when only the default setting fails", async () => {
+      api.setDefaultCodingStandard.mockRejectedValue(apiError(403, "No permission") as any);
+      await expect(run("Backend", ...link, "--unset-default", "-y")).rejects.toThrow("process.exit called");
+      expect(errors()).toContain(
+        "The repositories were updated, but the default setting wasn't: No permission",
+      );
+    });
+
+    it("names the failed repositories when the default setting fails too", async () => {
+      api.applyCodingStandardToRepositories.mockResolvedValue({
+        data: { successful: ["docs"], failed: ["web"] },
+      } as any);
+      api.setDefaultCodingStandard.mockRejectedValue(apiError(403, "No permission") as any);
+      await expect(run("Backend", ...link, "--unset-default", "-y")).rejects.toThrow("process.exit called");
+      expect(errors()).toContain(
+        "Codacy couldn't update these repositories: web. The default setting wasn't changed either: No permission",
+      );
+      expect(errors()).not.toContain("were updated");
+    });
+
+    it("doesn't touch the default when the repositories fail", async () => {
+      api.applyCodingStandardToRepositories.mockRejectedValue(apiError(403, "No permission") as any);
+      await expect(run("Backend", ...link, "--unset-default", "-y")).rejects.toThrow("process.exit called");
+      expect(errors()).not.toContain("were updated");
+      expect(api.setDefaultCodingStandard).not.toHaveBeenCalled();
+    });
+
+    it("prints one JSON document for a dry run, an update and a decline", async () => {
+      const args = ["Backend", "--link-repos", "web,api", "--unset-default", "--output", "json"];
+      const base = {
+        standard: { id: 10, name: "Backend" },
+        changes: { link: ["web"], unlink: [], isDefault: false },
+        unchanged: { link: ["api"], unlink: [] },
+      };
+      const json = async (...extra: string[]) => {
+        vi.mocked(console.log).mockClear();
+        return JSON.parse(await run(...args, ...extra));
+      };
+      expect(await json("--dry-run")).toEqual({ ...base, dryRun: true, applied: false });
+      nothingWritten();
+      expect(await json("-y")).toEqual({ ...base, dryRun: false, applied: true, failed: [] });
+      vi.mocked(confirmAction).mockResolvedValue(false);
+      expect(await json()).toEqual({ ...base, dryRun: false, applied: false, aborted: true });
+    });
+
+    it.each([
+      [["--set-default", "--unset-default"], "can't be used together"],
+      [["--tool", "bandit", "--set-default"], "--tool only shows patterns"],
+      [["--dry-run"], "--dry-run only applies to"],
+      [["-y"], "--skip-confirmation only applies to"],
+    ])("refuses %j before any request", async (args, message) => {
+      await expect(run("Backend", ...args)).rejects.toThrow("process.exit called");
+      expect(errors()).toContain(message);
+      expect(api.listCodingStandards).not.toHaveBeenCalled();
+    });
+
+    it("refuses an empty repository list", async () => {
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      await expect(run("Backend", "--unlink-repos", ",")).rejects.toThrow("process.exit called");
+      expect(api.listCodingStandards).not.toHaveBeenCalled();
     });
   });
 });

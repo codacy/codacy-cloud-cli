@@ -161,7 +161,7 @@ Supported providers: GitHub (`gh`), GitLab (`gl`), Bitbucket (`bb`).
 | `ignore-rules [provider] [org] [repo]` | List a repository's ignore rules, add rules, or delete the rules that match the filters |
 | `ignore-rule [provider] [org] [repo] <id>` | Show an ignore rule, change its tools or reason, or delete it |
 | `standards <provider> <org>` | List the coding standards of an organization |
-| `standard <provider> <org> <standard>` | Show a coding standard with its tools, patterns and linked repositories |
+| `standard <provider> <org> <standard>` | Show a coding standard, link or unlink repositories, or set it as default |
 | `images <provider> <org>` | List Docker images with SBOMs uploaded to an organization |
 | `image <provider> <org> <image>` | List an image's tags, show one tag, upload an SBOM, or delete tags (one, all, or all but the newest n) |
 

@@ -186,6 +186,12 @@ const ACCOUNT_ONLY_COMMANDS = [
     argv: ["standard", "gh", "test-org", "Backend"],
     neverCalled: () => CodingStandardsService.listCodingStandards,
   },
+  {
+    name: "standard --link-repos",
+    register: registerStandardCommand,
+    argv: ["standard", "gh", "test-org", "Backend", "--link-repos", "api", "-y"],
+    neverCalled: () => CodingStandardsService.applyCodingStandardToRepositories,
+  },
 ] as const;
 
 function createProgram(register: (program: Command) => void): Command {
