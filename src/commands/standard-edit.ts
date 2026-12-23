@@ -20,9 +20,11 @@ import { createTable } from "../utils/output";
 import { sanitizeText } from "../utils/sanitize";
 import type { ConfiguredParameter } from "../api/client/models/ConfiguredParameter";
 
-// The part of `standard` that changes tools and patterns.
+// The part of `standard` that changes the name, languages, tools and patterns.
 
 interface EditOptions {
+  rename?: string;
+  languages?: string[];
   enableTool?: string[];
   disableTool?: string[];
   enablePattern?: string[];
@@ -41,6 +43,8 @@ export async function editStandard(
 ): Promise<void> {
   const checking = ora("Checking the changes...").start();
   const plan = await planEdit(provider, organization, nameOrId, {
+    name: options.rename,
+    languages: options.languages,
     enableTools: options.enableTool ?? [],
     disableTools: options.disableTool ?? [],
     enablePatterns: options.enablePattern ?? [],
@@ -59,6 +63,8 @@ export async function editStandard(
     repositories: plan.repositories,
     unlinkedRepositories: plan.unlinkedRepositories,
     keptOff: plan.keptOff,
+    addedTools: plan.addedTools,
+    removedTools: plan.removedTools,
     draftIds: plan.draftIds,
   });
 
@@ -82,7 +88,7 @@ export async function editStandard(
     return;
   }
   console.log(
-    `${ansis.green("✓")} ${name} updated. New ID: ${ansis.bold(String(newId))} (was ${standard.id})`,
+    `${ansis.green("✓")} ${sanitizeText(plan.target.name)} updated. New ID: ${ansis.bold(String(newId))} (was ${standard.id})`,
   );
   console.log(ansis.dim("Repositories use the changes from their next analysis."));
 }
@@ -99,6 +105,11 @@ function printEdit(
   const row = (label: string, names: string[], max = Infinity) => {
     if (names.length > 0) table.push({ [label]: withCount(names, max) });
   };
+  if (changes.name !== undefined) table.push({ "Rename to": sanitizeText(changes.name) });
+  row("Add languages", changes.languages?.add ?? []);
+  row("Remove languages", changes.languages?.remove ?? []);
+  row("Add tools", plan.addedTools.map((t) => t.name));
+  row("Remove tools", plan.removedTools.map((t) => t.name));
   for (const [label, enabled] of [["on", true], ["off", false]] as const) {
     row(`Turn ${label} tools`, toolNames(changes, enabled));
     row(`Turn ${label} patterns`, patternIds(changes, enabled));
@@ -114,9 +125,17 @@ function printEdit(
   const note = (label: string, names: string[]) => {
     if (names.length > 0) notes.push(`${label}: ${allNames(names)}`);
   };
+  if (unchanged.name !== undefined) notes.push(`Already named ${sanitizeText(unchanged.name)}`);
+  note("Already covers", unchanged.languages?.add ?? []);
   note("Already on", [...toolNames(unchanged, true), ...patternIds(unchanged, true)]);
   note("Already off", [...toolNames(unchanged, false), ...patternIds(unchanged, false)]);
   note("Already set", unchanged.patterns.flatMap(parameterNames));
+  if (plan.addedTools.length > 0) {
+    notes.push("Codacy turns on the default tools of the languages you add.");
+  }
+  if (plan.removedTools.length > 0) {
+    notes.push("Codacy removes tools that support none of the coding standard's languages. Their settings are lost.");
+  }
   if (plan.unlinkedRepositories.length > 0) {
     notes.push("Codacy unlinks repositories that have none of the coding standard's languages.");
   }
@@ -151,6 +170,9 @@ function summarize(changes: Edits): string {
   const part = (action: string, noun: string, n: number) =>
     n > 0 ? [`${action} ${pluralize(noun, n, true)}`] : [];
   return [
+    ...(changes.name === undefined ? [] : [`rename to ${sanitizeText(changes.name)}`]),
+    ...part("add", "language", changes.languages?.add.length ?? 0),
+    ...part("remove", "language", changes.languages?.remove.length ?? 0),
     ...part("turn on", "tool", toolNames(changes, true).length),
     ...part("turn off", "tool", toolNames(changes, false).length),
     ...part("turn on", "pattern", patternIds(changes, true).length),

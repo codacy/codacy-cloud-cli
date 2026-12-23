@@ -58,7 +58,7 @@ interface FakeStandard {
 
 const api = vi.mocked(CodingStandardsService, { deep: true });
 
-describe("standard command: editing tools and patterns", () => {
+describe("standard command: editing", () => {
   /** What Codacy has stored. */
   let standards: FakeStandard[];
   let repositoryLanguages: Record<string, string>;
@@ -181,7 +181,7 @@ describe("standard command: editing tools and patterns", () => {
           },
         })),
     })) as any);
-    // A draft gets the platform's current tools and patterns, and loses
+    // A draft gets the platform's current tools and patterns, and loses tools and
     // repositories without one of its languages. A new pattern is off in a tool
     // that the standard has, and in its default state in a new tool.
     api.createCodingStandard.mockImplementation((async (
@@ -189,6 +189,10 @@ describe("standard command: editing tools and patterns", () => {
     ) => {
       const draft = structuredClone(get(source));
       Object.assign(draft, body, { id: 20, isDraft: true, source });
+      for (const uuid of Object.keys(draft.tools)) {
+        const tool = catalog.find((t) => t.uuid === uuid);
+        if (!tool?.languages.some((l) => body.languages.includes(l))) delete draft.tools[uuid];
+      }
       for (const tool of catalog) {
         if (tool.languages.some((l) => body.languages.includes(l))) {
           const isNew = !draft.tools[tool.uuid];
@@ -442,6 +446,139 @@ describe("standard command: editing tools and patterns", () => {
     });
   });
 
+  describe("the name", () => {
+    it("changes it and leaves the rest alone", async () => {
+      const output = await run("--rename", " Services ");
+      expect(output).toMatch(/Rename to\s+Services/);
+      expect(vi.mocked(confirmAction)).toHaveBeenCalledExactlyOnceWith("Update Backend: rename to Services?");
+      expect(output).toContain("Services updated. New ID: 20 (was 10)");
+      expect(get(20)).toMatchObject({ name: "Services", languages: ["Python"], isDefault: true, repositories: ["billing", "api"] });
+      expect(get(20).tools[LIZARD].on).toBe(false);
+    });
+
+    it("can change only its capitals", async () => {
+      await run("--rename", "BACKEND", "-y");
+      expect(get(20).name).toBe("BACKEND");
+    });
+
+    it("refuses the name of another live coding standard, also in a dry run", async () => {
+      standards.push({ ...structuredClone(get(10)), id: 11, name: "Services" });
+      expect(await fails("--rename", "services", "--dry-run")).toContain(
+        "Another coding standard is already named Services (ID 11).",
+      );
+      nothingWritten();
+    });
+
+    it("changes nothing when it is already the name", async () => {
+      const output = await run("--rename", "Backend", "-y");
+      expect(output).toContain("Already named Backend");
+      expect(output).toContain("Nothing to change.");
+      nothingWritten();
+    });
+
+    it("can change in a compliance standard", async () => {
+      get(10).complianceType = "ai-risk";
+      await run("--rename", "AI rules", "-y");
+      expect(get(20).name).toBe("AI rules");
+    });
+
+    it.each([["blank", " "], ["too long", "x".repeat(129)]])("refuses a %s one", async (_name, value) => {
+      vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      await expect(run("--rename", value)).rejects.toThrow("process.exit called");
+      nothingWritten();
+    });
+  });
+
+  describe("the languages", () => {
+    it("adds one, with its default tools and without the other new ones", async () => {
+      get(10).languages = ["Python", "HTML"];
+      const output = await run("--languages", "python,HTML,javascript", "-y");
+      expect(output).toMatch(/Add languages\s+1: Javascript/);
+      expect(output).toMatch(/Add tools\s+1: ESLint/);
+      expect(output).toContain("New tools that stay off: Lizard");
+      expect(output).not.toContain("Remove");
+      expect(get(20).languages).toEqual(["Python", "HTML", "Javascript"]);
+      expect(get(20).tools[ESLINT].on).toBe(true);
+      expect(get(20).tools[LIZARD].on).toBe(false);
+      expect(get(20).tools[BRAKEMAN].on).toBe(false);
+    });
+
+    it("lists the tools and repositories that go with a removed one", async () => {
+      get(10).repositories.push("web");
+      const output = await run("--languages", "Javascript");
+      expect(output).toMatch(/Remove languages\s+1: Python/);
+      expect(output).toMatch(/Remove tools\s+2: Bandit, Pylint/);
+      expect(output).toMatch(/Unlink\s+2: api, billing/);
+      expect(output).toContain("Their settings are lost.");
+      expect(vi.mocked(confirmAction)).toHaveBeenCalledExactlyOnceWith(
+        "Update Backend: add 1 language, remove 1 language?",
+      );
+      expect(Object.keys(get(20).tools)).toEqual([ESLINT]);
+      expect(get(20).repositories).toEqual(["web"]);
+    });
+
+    it("keeps a default tool of the new language off when the command says so", async () => {
+      await run("--languages", "Python,Javascript", "--disable-tool", "eslint", "-y");
+      expect(get(20).tools[ESLINT].on).toBe(false);
+    });
+
+    it("changes patterns of a tool that the new language turns on", async () => {
+      await run("--languages", "Python,Go", "--enable-pattern", "Lizard_nloc", "-y");
+      expect(get(20).tools[LIZARD].on).toBe(true);
+      expect(stored(20, LIZARD, "Lizard_nloc").enabled).toBe(true);
+    });
+
+    it("stops before publishing if a default tool isn't on", async () => {
+      const create = api.createCodingStandard.getMockImplementation()!;
+      api.createCodingStandard.mockImplementation((async (...args: Parameters<typeof create>) => {
+        const response = await create(...args);
+        get(20).tools[ESLINT].on = false;
+        return response;
+      }) as any);
+      expect(await fails("--languages", "Python,Javascript", "-y")).toContain(
+        "Codacy didn't save the changes to ESLint. Nothing was changed.",
+      );
+      liveIsUntouched();
+    });
+
+    it("changes nothing when they are already in place, in any order", async () => {
+      get(10).languages = ["Python", "Go"];
+      const output = await run("--languages", "go,python", "-y");
+      expect(output).toContain("Already covers: Go, Python");
+      nothingWritten();
+    });
+
+    it.each([
+      ["an unknown one", ["--languages", "Python,Pyton"], "Language not found: Pyton. Codacy has tools for: Go, Javascript, Python."],
+      ["a tool that they don't support", ["--languages", "Javascript", "--enable-tool", "pylint"], "Pylint doesn't support any language of Backend."],
+      ["a pattern of a tool that they remove", ["--languages", "Javascript", "--enable-pattern", "Bandit_B101"], "Pattern not found in Backend: Bandit_B101."],
+    ])("refuses %s, also in a dry run", async (_name, args, message) => {
+      expect(await fails(...args, "--dry-run")).toContain(message);
+      nothingWritten();
+    });
+
+    it("can't change in a compliance standard", async () => {
+      get(10).complianceType = "ai-risk";
+      expect(await fails("--languages", "Go", "-y")).toContain(
+        "The languages of Backend can't be changed. Codacy applies it to all languages.",
+      );
+      nothingWritten();
+    });
+
+    it("reports both changes in JSON", async () => {
+      const json = JSON.parse(await run("--languages", "Javascript", "--rename", "Web", "--dry-run", "--output", "json"));
+      expect(json).toMatchObject({
+        standard: { id: 10, name: "Backend" },
+        applied: false,
+        changes: { name: "Web", languages: { add: ["Javascript"], remove: ["Python"] }, tools: [], patterns: [] },
+        addedTools: [{ uuid: ESLINT, name: "ESLint" }],
+        removedTools: [{ uuid: BANDIT, name: "Bandit" }, { uuid: PYLINT, name: "Pylint" }],
+        unlinkedRepositories: ["api", "billing"],
+      });
+      nothingWritten();
+    });
+  });
+
   describe("other drafts", () => {
     beforeEach(() => {
       standards.push({ ...structuredClone(get(10)), id: 11, isDraft: true, source: 10 });
@@ -591,6 +728,8 @@ describe("standard command: editing tools and patterns", () => {
       repositories: ["api", "billing"],
       unlinkedRepositories: ["web"],
       keptOff: [{ uuid: LIZARD, name: "Lizard" }],
+      addedTools: [],
+      removedTools: [],
       draftIds: [],
       newId: 20,
     });
@@ -602,7 +741,7 @@ describe("standard command: editing tools and patterns", () => {
     [["--parameter", "max=1"], "--parameter needs --enable-pattern with one pattern."],
     [["--enable-pattern", "Bandit_B101,Bandit_B102", "-p", "max=1"], "--parameter needs --enable-pattern with one pattern."],
     [["--enable-pattern", "Bandit_B102", "-p", "max=1", "-p", "max=2"], "--parameter sets max more than once."],
-    [["--disable-tool", "pylint", "--link-repos", "api"], "Change tools and patterns in one command"],
+    [["--disable-tool", "pylint", "--link-repos", "api"], "Change repositories and the default setting in one command"],
     [["--disable-tool", "pylint", "--tool", "bandit"], "It can't be combined with a change."],
   ])("refuses %s", async (args, message) => {
     expect(await fails(...args)).toContain(message);
