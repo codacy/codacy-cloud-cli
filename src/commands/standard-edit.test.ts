@@ -31,6 +31,15 @@ const catalog = [
   { uuid: ESLINT, name: "ESLint", shortName: "eslint", prefix: "ESLint8_", languages: ["Javascript"], enabledByDefault: true },
 ];
 
+/** Newer than the standard, so only a draft has them. The switch is the platform's default. */
+const newPatterns: Record<string, Record<string, FakePattern>> = {
+  [BANDIT]: { Bandit_B415: { enabled: true, parameters: { max: "5" } } },
+  [LIZARD]: {
+    Lizard_ccn: { enabled: true, parameters: {} },
+    Lizard_nloc: { enabled: false, parameters: { threshold: "50" } },
+  },
+};
+
 interface FakePattern {
   enabled: boolean;
   parameters: Record<string, string>;
@@ -127,6 +136,12 @@ describe("standard command: editing tools and patterns", () => {
     ];
 
     vi.mocked(ToolsService.listTools).mockResolvedValue({ data: catalog } as any);
+    vi.mocked(ToolsService.getPattern).mockImplementation((async (tool: string, id: string) => {
+      const pattern = newPatterns[tool]?.[id];
+      if (!pattern) throw apiError(404, `Failed to fetch pattern ${id}`);
+      const parameters = Object.entries(pattern.parameters).map(([name, value]) => ({ name, default: value }));
+      return { data: { id, enabled: pattern.enabled, parameters } };
+    }) as any);
     vi.mocked(OrganizationService, { deep: true }).listOrganizationRepositories.mockImplementation((async (
       _p: string, _o: string, _cursor: string, _limit: number, _search: string, _filter: string, languages: string,
     ) => ({
@@ -166,8 +181,9 @@ describe("standard command: editing tools and patterns", () => {
           },
         })),
     })) as any);
-    // A draft gets the platform's current tools, and loses repositories
-    // without one of its languages.
+    // A draft gets the platform's current tools and patterns, and loses
+    // repositories without one of its languages. A new pattern is off in a tool
+    // that the standard has, and in its default state in a new tool.
     api.createCodingStandard.mockImplementation((async (
       _p: string, _o: string, body: { name: string; languages: string[] }, _repository: string, source: number,
     ) => {
@@ -175,7 +191,11 @@ describe("standard command: editing tools and patterns", () => {
       Object.assign(draft, body, { id: 20, isDraft: true, source });
       for (const tool of catalog) {
         if (tool.languages.some((l) => body.languages.includes(l))) {
-          draft.tools[tool.uuid] ??= { on: tool.enabledByDefault, patterns: {} };
+          const isNew = !draft.tools[tool.uuid];
+          const entry = (draft.tools[tool.uuid] ??= { on: tool.enabledByDefault, patterns: {} });
+          for (const [id, pattern] of Object.entries(newPatterns[tool.uuid] ?? {})) {
+            entry.patterns[id] ??= { ...structuredClone(pattern), enabled: isNew && pattern.enabled };
+          }
         }
       }
       draft.repositories = draft.repositories.filter((r) => body.languages.includes(repositoryLanguages[r]));
@@ -265,6 +285,50 @@ describe("standard command: editing tools and patterns", () => {
     expect(stored(20, BRAKEMAN, "DivideByZero").enabled).toBe(true);
   });
 
+  describe("patterns that are newer than the coding standard", () => {
+    it("turns one on in a tool that the coding standard has", async () => {
+      const output = await run("--enable-pattern", "Bandit_B415", "-p", "max=9", "-y");
+      expect(output).toMatch(/Turn on patterns\s+1: Bandit_B415/);
+      expect(stored(20, BANDIT, "Bandit_B415")).toEqual({ enabled: true, parameters: { max: "9" } });
+    });
+
+    it("leaves the others off", async () => {
+      expect(await run("--disable-pattern", "Bandit_B415")).toContain("Already off: Bandit_B415");
+      nothingWritten();
+      await run("--disable-tool", "pylint", "-y");
+      expect(stored(20, BANDIT, "Bandit_B415").enabled).toBe(false);
+    });
+
+    it("changes patterns of a new tool that the same command turns on", async () => {
+      const output = await run(
+        "--enable-tool", "lizard", "--enable-pattern", "Lizard_nloc", "-p", "threshold=80", "--disable-pattern", "Lizard_ccn", "-y",
+      );
+      expect(output).toMatch(/Turn on tools\s+1: Lizard/);
+      expect(get(20).tools[LIZARD]).toEqual({
+        on: true,
+        patterns: {
+          Lizard_ccn: { enabled: false, parameters: {} },
+          Lizard_nloc: { enabled: true, parameters: { threshold: "80" } },
+        },
+      });
+    });
+
+    it.each(["Lizard_nloc", "Lizard_ccn"])("needs the new tool on for %s", async (pattern) => {
+      expect(await fails("--enable-pattern", pattern, "-y")).toContain(
+        "The patterns of Lizard can't be changed while the tool is off. Add --enable-tool to change them.",
+      );
+      nothingWritten();
+    });
+
+    it("doesn't call a pattern unknown when the lookup fails", async () => {
+      vi.mocked(ToolsService.getPattern).mockRejectedValue(apiError(500, "Trouble"));
+      const message = await fails("--enable-pattern", "Bandit_B415", "-y");
+      expect(message).toContain("Trouble");
+      expect(message).not.toContain("not found");
+      nothingWritten();
+    });
+  });
+
   it("writes nothing in a dry run", async () => {
     const output = await run("--disable-tool", "pylint", "--dry-run");
     expect(output).toContain("Dry run — nothing was changed.");
@@ -327,10 +391,54 @@ describe("standard command: editing tools and patterns", () => {
     it("stops before publishing if the draft doesn't have the changes", async () => {
       api.updateCodingStandardToolConfiguration.mockResolvedValue(undefined as any);
       expect(await fails("--disable-tool", "pylint", "--enable-pattern", "Bandit_B101", "-y")).toContain(
-        "Codacy didn't save the changes to Pylint, Bandit_B101. Nothing was changed.",
+        "Codacy didn't save the changes to Pylint, Lizard, Bandit_B101. Nothing was changed.",
       );
       expect(api.promoteDraftCodingStandard).not.toHaveBeenCalled();
       liveIsUntouched();
+    });
+
+    it("stops before publishing if a new tool didn't stay off", async () => {
+      const update = api.updateCodingStandardToolConfiguration.getMockImplementation()!;
+      api.updateCodingStandardToolConfiguration.mockImplementation((async (...args: Parameters<typeof update>) => {
+        if (args[3] !== LIZARD) await update(...args);
+      }) as any);
+      expect(await fails("--disable-tool", "pylint", "-y")).toContain(
+        "Codacy didn't save the changes to Lizard. Nothing was changed.",
+      );
+      expect(api.promoteDraftCodingStandard).not.toHaveBeenCalled();
+      liveIsUntouched();
+    });
+  });
+
+  describe("someone else changes the coding standard during the edit", () => {
+    /** Runs after the draft is made and before it is published. */
+    const meanwhile = (change: () => void) => {
+      const update = api.updateCodingStandardToolConfiguration.getMockImplementation()!;
+      api.updateCodingStandardToolConfiguration.mockImplementationOnce((async (...args: Parameters<typeof update>) => {
+        change();
+        return update(...args);
+      }) as any);
+    };
+
+    it.each([
+      ["linked", ["billing", "api", "new"], "The update would also unlink 1 repository from Backend: new. Nothing was changed."],
+      ["unlinked", ["api"], "The update would link 1 repository to Backend again: billing. Nothing was changed."],
+    ])("stops before publishing if a repository was %s", async (_name, repositories, message) => {
+      meanwhile(() => { get(10).repositories = repositories; });
+      expect(await fails("--disable-tool", "pylint", "-y")).toContain(message);
+      expect(api.promoteDraftCodingStandard).not.toHaveBeenCalled();
+      expect(get(10).repositories).toEqual(repositories);
+      liveIsUntouched();
+    });
+
+    it("says that the changes weren't saved if another draft was published first", async () => {
+      meanwhile(() => { standards = [{ ...structuredClone(get(10)), id: 30 }]; });
+      const message = await fails("--disable-tool", "pylint", "-y");
+      expect(message).toContain(
+        "Your changes weren't saved. The draft was deleted before it was published, probably because someone else updated Backend. Run the command again.",
+      );
+      expect(message).not.toContain("couldn't be deleted");
+      expect(standards.map((s) => s.id)).toEqual([30]);
     });
   });
 
@@ -408,6 +516,17 @@ describe("standard command: editing tools and patterns", () => {
       liveIsUntouched();
     });
 
+    it.each([["a 5xx", () => apiError(504, "Timed out")], ["a network error", () => new Error("fetch failed")]])(
+      "says that a draft can be left after %s on create",
+      async (_name, error) => {
+        api.createCodingStandard.mockRejectedValue(error());
+        const message = await fails("--disable-tool", "pylint", "-y");
+        expect(message).toContain("Backend wasn't changed, but Codacy may have left a draft of it.");
+        expect(message).toContain("Run 'codacy standard gh test-org 10' to see its drafts.");
+        liveIsUntouched();
+      },
+    );
+
     it("deletes its draft when a change fails", async () => {
       api.updateCodingStandardToolConfiguration.mockRejectedValue(apiError(500, "Failed to update standard."));
       expect(await fails("--disable-tool", "pylint", "-y")).toContain(
@@ -482,6 +601,7 @@ describe("standard command: editing tools and patterns", () => {
     [["--enable-pattern", "Bandit_B101", "--disable-pattern", "Bandit_B101"], "--enable-pattern and --disable-pattern both name Bandit_B101."],
     [["--parameter", "max=1"], "--parameter needs --enable-pattern with one pattern."],
     [["--enable-pattern", "Bandit_B101,Bandit_B102", "-p", "max=1"], "--parameter needs --enable-pattern with one pattern."],
+    [["--enable-pattern", "Bandit_B102", "-p", "max=1", "-p", "max=2"], "--parameter sets max more than once."],
     [["--disable-tool", "pylint", "--link-repos", "api"], "Change tools and patterns in one command"],
     [["--disable-tool", "pylint", "--tool", "bandit"], "It can't be combined with a change."],
   ])("refuses %s", async (args, message) => {

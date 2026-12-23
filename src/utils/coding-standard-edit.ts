@@ -2,6 +2,7 @@ import pluralize from "pluralize";
 import { ApiError } from "../api/client/core/ApiError";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
 import { OrganizationService } from "../api/client/services/OrganizationService";
+import { ToolsService } from "../api/client/services/ToolsService";
 import type { CodingStandard } from "../api/client/models/CodingStandard";
 import type { ConfiguredParameter } from "../api/client/models/ConfiguredParameter";
 import type { ConfiguredPattern } from "../api/client/models/ConfiguredPattern";
@@ -209,7 +210,7 @@ async function planPatterns(
     organization,
     standard,
     [...enable, ...disable],
-    [...current.keys()],
+    current,
     catalog,
   );
   const plans = found.map(({ id, toolUuid, pattern }) =>
@@ -225,7 +226,9 @@ async function planPatterns(
 
   const isOn = (uuid: string) =>
     toolChanges.find((t) => t.uuid === uuid)?.enabled ?? current.get(uuid);
-  const offTools = [...new Set(changes.filter((p) => !isOn(p.toolUuid)).map((p) => p.tool))];
+  // A pattern that is on doesn't run while its tool is off, so "already on" would mislead.
+  const needsTool = plans.flatMap((p) => p.change ?? (p.unchanged?.enabled ? p.unchanged : []));
+  const offTools = [...new Set(needsTool.filter((p) => !isOn(p.toolUuid)).map((p) => p.tool))];
   if (offTools.length > 0) {
     throw new Error(
       `The patterns of ${list(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. Add --enable-tool to change them.`,
@@ -237,7 +240,7 @@ async function planPatterns(
 /** Split what is asked of one pattern into what changes and what is in place. */
 function planPattern(
   target: { id: string; toolUuid: string; tool: string },
-  pattern: ConfiguredPattern,
+  pattern: PatternState,
   enabled: boolean,
   requested: ConfiguredParameter[],
 ): { change?: PatternChange; unchanged?: PatternChange } {
@@ -257,25 +260,39 @@ function planPattern(
   };
 }
 
+type PatternState = Pick<ConfiguredPattern, "patternDefinition" | "enabled" | "parameters">;
+
 interface FoundPattern {
   id: string;
   toolUuid: string;
-  pattern: ConfiguredPattern;
+  pattern: PatternState;
 }
 
-/** Codacy ignores an unknown pattern without an error, so look up every one. */
+/**
+ * Codacy ignores an unknown pattern without an error, so look up every one.
+ * Patterns newer than the standard are only in the draft, so those are read
+ * from the platform.
+ */
 async function findPatterns(
   provider: string,
   organization: string,
   standard: CodingStandard,
   ids: string[],
-  toolUuids: string[],
+  current: Map<string, boolean>,
   catalog: Map<string, Tool>,
 ): Promise<FoundPattern[]> {
+  const newTools = [...catalog.values()]
+    .filter((t) => !current.has(t.uuid) && supports(t, standard))
+    .map((t) => t.uuid);
+  const toolUuids = [...current.keys(), ...newTools];
   const found = new Map<string, FoundPattern>();
   await mapWithConcurrency(ids, CONCURRENCY, async (id) => {
     for (const toolUuid of toolsThatCanHave(id, toolUuids, catalog)) {
-      const pattern = await findPattern(provider, organization, standard.id, toolUuid, id);
+      const isInStandard = current.has(toolUuid);
+      const pattern =
+        (isInStandard
+          ? await findPattern(provider, organization, standard.id, toolUuid, id)
+          : undefined) ?? (await findNewPattern(toolUuid, id, !isInStandard));
       if (pattern) {
         found.set(id, { id, toolUuid, pattern });
         return;
@@ -332,9 +349,31 @@ async function findPattern(
   return patterns.find((p) => p.patternDefinition.id === id);
 }
 
+/**
+ * A pattern the standard doesn't have yet, as the draft will have it: off in a
+ * tool that the standard has, and in the platform's default state in a new tool.
+ */
+async function findNewPattern(
+  toolUuid: string,
+  id: string,
+  isNewTool: boolean,
+): Promise<PatternState | undefined> {
+  try {
+    const { data } = await ToolsService.getPattern(toolUuid, id);
+    return {
+      patternDefinition: data,
+      enabled: isNewTool && data.enabled,
+      parameters: data.parameters.map((p) => ({ name: p.name, value: p.default })),
+    };
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return undefined;
+    throw err;
+  }
+}
+
 /** The requested parameters: first the ones that change, then the ones already set. */
 function splitParameters(
-  { patternDefinition, parameters }: ConfiguredPattern,
+  { patternDefinition, parameters }: PatternState,
   requested: ConfiguredParameter[],
 ): [ConfiguredParameter[], ConfiguredParameter[]] {
   // Codacy ignores an unknown parameter without an error.
@@ -396,42 +435,62 @@ export async function applyEdit(
   plan: EditPlan,
 ): Promise<number> {
   const { standard } = plan;
-  const { data: draft } = await CodingStandardsService.createCodingStandard(
-    provider,
-    organization,
-    { name: standard.name, languages: standard.languages },
-    undefined,
-    standard.id,
-  );
+  const draftId = await createDraft(provider, organization, standard);
 
   try {
-    await changeDraft(provider, organization, draft.id, plan);
-    await checkDraft(provider, organization, draft.id, plan);
+    const tools = await changeDraft(provider, organization, draftId, plan);
+    await checkDraft(provider, organization, draftId, plan, tools);
   } catch (err) {
-    throw await afterDiscarding(provider, organization, draft.id, err);
+    throw await afterDiscarding(provider, organization, draftId, standard, err);
   }
 
   try {
-    await CodingStandardsService.promoteDraftCodingStandard(provider, organization, draft.id);
+    await CodingStandardsService.promoteDraftCodingStandard(provider, organization, draftId);
   } catch (err) {
-    // Only a 4xx says that Codacy refused. After a timeout or a 5xx, the
-    // publish can still have worked, and the draft is then the live standard.
-    if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
-      throw await afterDiscarding(provider, organization, draft.id, err);
+    // The publish can still have worked, and the draft is then the live standard.
+    if (isRefusal(err)) {
+      throw await afterDiscarding(provider, organization, draftId, standard, err);
     }
     throw new Error(
-      `Codacy didn't confirm the update of ${sanitizeText(standard.name)}: ${sanitizeText(errorReason(err))}. Run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${draft.id}' to check it. If it still says Draft, nothing was changed.`,
+      `Codacy didn't confirm the update of ${sanitizeText(standard.name)}: ${sanitizeText(errorReason(err))}. Run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${draftId}' to check it. If it still says Draft, nothing was changed.`,
     );
   }
-  return draft.id;
+  return draftId;
 }
 
+/** Only a 4xx says that Codacy refused. After a timeout or a 5xx, it can still have worked. */
+const isRefusal = (err: unknown): boolean =>
+  err instanceof ApiError && err.status >= 400 && err.status < 500;
+
+async function createDraft(
+  provider: string,
+  organization: string,
+  { id, name, languages }: CodingStandard,
+): Promise<number> {
+  try {
+    const { data } = await CodingStandardsService.createCodingStandard(
+      provider,
+      organization,
+      { name, languages },
+      undefined,
+      id,
+    );
+    return data.id;
+  } catch (err) {
+    if (isRefusal(err)) throw err;
+    throw new Error(
+      `${reasonOf(err)}. ${sanitizeText(name)} wasn't changed, but Codacy may have left a draft of it. Run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${id}' to see its drafts.`,
+    );
+  }
+}
+
+/** Returns the state asked for each tool, so that `checkDraft` can compare. */
 async function changeDraft(
   provider: string,
   organization: string,
   draftId: number,
   { standard, changes }: EditPlan,
-): Promise<void> {
+): Promise<Map<string, boolean>> {
   const inDraft = await fetchToolStates(provider, organization, draftId);
   const tools = new Map(changes.tools.map((t) => [t.uuid, t.enabled]));
   if (!standard.complianceType) {
@@ -456,6 +515,7 @@ async function changeDraft(
       },
     );
   }
+  return tools;
 }
 
 /** Codacy accepts some changes and ignores them, so read the draft back. */
@@ -463,15 +523,18 @@ async function checkDraft(
   provider: string,
   organization: string,
   draftId: number,
-  { standard, changes, repositories }: EditPlan,
+  { standard, changes, keptOff, unlinkedRepositories }: EditPlan,
+  tools: Map<string, boolean>,
 ): Promise<void> {
-  const [states, linked] = await Promise.all([
+  const [states, inDraft, inLive] = await Promise.all([
     fetchToolStates(provider, organization, draftId),
     fetchStandardRepositories(provider, organization, draftId),
+    fetchStandardRepositories(provider, organization, standard.id),
   ]);
-  const wrong = changes.tools
-    .filter((t) => (states.get(t.uuid) ?? false) !== t.enabled)
-    .map((t) => t.name);
+  const names = new Map([...changes.tools, ...keptOff].map((t) => [t.uuid, t.name]));
+  const wrong = [...tools]
+    .filter(([uuid, enabled]) => (states.get(uuid) ?? false) !== enabled)
+    .map(([uuid]) => names.get(uuid) ?? uuid);
 
   await mapWithConcurrency(changes.patterns, CONCURRENCY, async (change) => {
     const saved = await findPattern(provider, organization, draftId, change.toolUuid, change.id);
@@ -487,23 +550,34 @@ async function checkDraft(
     throw new Error(`Codacy didn't save the changes to ${list(wrong)}.`);
   }
 
-  // The plan didn't show these, so nobody agreed to it.
-  const lost = repositories.filter((r) => !linked.includes(r));
+  // Codacy copies the links when it makes the draft. Someone can change the live
+  // ones after that, and publishing would undo it. The plan didn't show these.
+  const name = sanitizeText(standard.name);
+  const lost = inLive.filter((r) => !inDraft.includes(r) && !unlinkedRepositories.includes(r));
   if (lost.length > 0) {
     throw new Error(
-      `The update would also unlink ${pluralize("repository", lost.length, true)} from ${sanitizeText(standard.name)}: ${list(lost)}.`,
+      `The update would also unlink ${pluralize("repository", lost.length, true)} from ${name}: ${list(lost)}.`,
+    );
+  }
+  const back = inDraft.filter((r) => !inLive.includes(r));
+  if (back.length > 0) {
+    throw new Error(
+      `The update would link ${pluralize("repository", back.length, true)} to ${name} again: ${list(back)}.`,
     );
   }
 }
+
+const reasonOf = (err: unknown): string => sanitizeText(errorReason(err)).replace(/\.$/, "");
 
 /** Delete the draft this edit made, and say what is left in the error. */
 async function afterDiscarding(
   provider: string,
   organization: string,
   draftId: number,
+  standard: CodingStandard,
   cause: unknown,
 ): Promise<Error> {
-  const reason = sanitizeText(errorReason(cause)).replace(/\.$/, "");
+  const reason = reasonOf(cause);
   try {
     // A draft that is live now is the coding standard itself. Never delete it.
     const { data } = await CodingStandardsService.getCodingStandard(provider, organization, draftId);
@@ -512,7 +586,13 @@ async function afterDiscarding(
     }
     await CodingStandardsService.deleteCodingStandard(provider, organization, draftId);
     return new Error(`${reason}. Nothing was changed.`);
-  } catch {
+  } catch (err) {
+    // Publishing another draft of the same standard deletes this one.
+    if (err instanceof ApiError && err.status === 404) {
+      return new Error(
+        `Your changes weren't saved. The draft was deleted before it was published, probably because someone else updated ${sanitizeText(standard.name)}. Run the command again.`,
+      );
+    }
     return new Error(
       `${reason}. The coding standard wasn't changed, but the draft with ID ${draftId} couldn't be deleted.`,
     );

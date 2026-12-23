@@ -151,6 +151,10 @@ and `checkDraft` reads the draft back before the publish:
 - So is a tool that supports none of the standard's languages.
 - A pattern change needs its tool to be on, before or in the same command. The
   patterns of a tool that is off don't run. The app has the same rule.
+- A pattern or a whole tool can be newer than the standard. Only the draft has it,
+  and the app edits the draft. The plan has no draft, so it reads the pattern from
+  the platform (`getPattern`). It starts off in a tool that the standard has, and in
+  its default state in a new tool.
 
 The user doesn't have to name the tool of a pattern. Pattern IDs are unique across
 tools (25,713 checked), and most start with the tool's `prefix`. Tools without a
@@ -159,6 +163,13 @@ prefix are searched one by one.
 There is no command that lists every pattern of a standard. The help shows
 the commands that print pattern IDs (`standard --tool`, `patterns` and `issue`), and
 the "not found" error points to the help.
+
+**Someone else can change the standard during the edit.** Codacy copies the links
+when it makes the draft, and publishing doesn't merge later ones. `checkDraft`
+compares the draft with the live standard just before the publish, and stops if a
+repository would be unlinked or linked again. The app doesn't check this. A change
+in the moment between the check and the publish is still lost: only the API can
+prevent that.
 
 **Open drafts get a warning before the question.** Publishing deletes every draft
 made from the same standard, also other people's. The app doesn't mention this. The
@@ -175,9 +186,11 @@ is on. The request must leave out every `enabled` field, or the API answers 500.
 
 | When | What happens |
 |---|---|
+| Making the draft answers 5xx, or nothing | Codacy may have left a draft. The error says how to check |
 | Before the publish | The draft is deleted. The live standard wasn't touched |
 | The publish answers 4xx | The same, after checking that the draft is still a draft |
 | The publish answers 5xx, or nothing | Nothing is deleted. The publish can still have worked, and the draft is then the live standard. The error says how to check |
+| The draft is gone (404) | Someone else published another draft of the same standard, which deletes this one. The error says to run the command again |
 
 ### Finding a standard
 
@@ -208,7 +221,7 @@ Names matter because an edited standard gets a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (42) +
+`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (55) +
 `coding-standards.test.ts` (11) + 4 refusal cases in
-`repository-token-refusals.test.ts` = 121. `standard-edit.test.ts` runs against a
+`repository-token-refusals.test.ts` = 134. `standard-edit.test.ts` runs against a
 fake that keeps state and copies what Codacy does by itself in a draft.

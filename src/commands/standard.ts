@@ -152,6 +152,11 @@ function rejectIncoherentEdit(o: Options): void {
   if (o.parameter && new Set(o.enablePattern).size !== 1) {
     throw new Error("--parameter needs --enable-pattern with one pattern. A pattern that is already on stays on.");
   }
+  const names = (o.parameter ?? []).map((p) => p.name);
+  const repeated = names.find((name, i) => names.indexOf(name) !== i);
+  if (repeated !== undefined) {
+    throw new Error(`--parameter sets ${sanitizeText(repeated)} more than once.`);
+  }
   // An edit publishes a new version with a new ID. The other changes don't.
   if (isEdit(o) && isUpdate(o)) {
     throw new Error("Change tools and patterns in one command, and repositories and the default setting in another.");
