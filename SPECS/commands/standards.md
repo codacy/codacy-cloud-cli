@@ -70,6 +70,13 @@ repository names are cut after 10 on screen. JSON has all of them.
 With `--tool` it prints the same pattern cards as `patterns`. A tool that is off
 in the standard gets one line and no pattern request.
 
+**An organization member without Write gets a partial view.** Listing the
+standards and `codingStandardToolPatternsOverview` need organization Read. The
+tools, repositories and patterns of a standard need Write. On a 403, `standard`
+shows the counts from the list instead of the names, says so, and exits 0. Any
+other error still fails the command. `--tool` has nothing to fall back to, so it
+prints the API's message.
+
 ### Changing a standard
 
 One command can link, unlink and change the default setting. It works in this
@@ -110,9 +117,10 @@ Names matter because an edited standard can get a new ID.
 
 - `standards`: an array of `{ id, name, isDraft, isDefault, complianceType?, languages, meta, draftIds }`.
   It holds the same standards as the table, so drafts need `--drafts`.
-- `standard`: `{ standard, repositories, tools }`, where `standard` has the fields
+- `standard`: `{ standard, repositories, tools, unavailable? }`, where `standard` has the fields
   above, `repositories` is every name, and `tools` has
   `{ uuid, name, enabledPatterns, totalPatterns }` for the enabled tools.
+  `unavailable` names the parts the account can't read. Those are empty arrays.
 - `standard --tool`: `{ standard: { id, name }, tool: { uuid, name, isEnabled }, patterns }`,
   with the pattern fields of `patterns`.
 - `standard` with a change: `{ standard: { id, name }, dryRun, applied, changes, unchanged, failed?, aborted? }`.
@@ -121,5 +129,5 @@ Names matter because an edited standard can get a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (39) + `coding-standards.test.ts`
-(11) + 3 refusal cases in `repository-token-refusals.test.ts` = 63.
+`standards.test.ts` (10) + `standard.test.ts` (45) + `coding-standards.test.ts`
+(11) + 3 refusal cases in `repository-token-refusals.test.ts` = 69.

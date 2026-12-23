@@ -608,6 +608,9 @@ that constrain future edits:
 - **Never hide drafts silently.** `standards` lists live standards and says how
   many drafts it left out. Drafts are matched to a live standard by name
   (`draftsOf`), because the API gives no link between them.
+- **A 403 on the tools or repositories is not a failure in `standard`.** Members
+  without organization Write get the counts and a line that says so
+  (`unavailable` in JSON). Every other error still fails.
 - **`standard` changes go plan, question, request.** `planUpdate` checks the
   names and leaves out what is already in place, `--dry-run` stops after the
   plan, and nothing is sent before a yes or `-y`. JSON output asks too.

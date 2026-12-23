@@ -135,6 +135,20 @@ interface Org {
   organization: string;
 }
 
+/**
+ * `undefined` when the account may not read this part. A plain organization
+ * member can list the standards, but not their tools and repositories. Any
+ * other error still fails the command.
+ */
+async function unlessForbidden<T>(request: Promise<T>): Promise<T | undefined> {
+  try {
+    return await request;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 403) return undefined;
+    throw err;
+  }
+}
+
 async function showStandard(
   { provider, organization }: Org,
   nameOrId: string,
@@ -145,26 +159,39 @@ async function showStandard(
     const standards = await fetchStandards(provider, organization);
     const standard = resolveStandard(standards, nameOrId, `codacy standards ${provider} ${organization}`);
     const [tools, repositories] = await Promise.all([
-      fetchStandardTools(provider, organization, standard.id),
-      fetchStandardRepositories(provider, organization, standard.id),
+      unlessForbidden(fetchStandardTools(provider, organization, standard.id)),
+      unlessForbidden(fetchStandardRepositories(provider, organization, standard.id)),
     ]);
     return { standards, standard, tools, repositories };
   };
   const { standards, standard, tools, repositories } =
     await fetchAll().finally(() => spinner.stop());
 
+  const unavailable = [
+    ...(repositories ? [] : ["repositories"]),
+    ...(tools ? [] : ["tools"]),
+  ];
+
   if (json) {
     printJson({
       standard: standardJson(standard, standards),
-      repositories,
-      tools,
+      // Always arrays. `unavailable` tells "none" from "not allowed to look".
+      repositories: repositories ?? [],
+      tools: tools ?? [],
+      unavailable: unavailable.length > 0 ? unavailable : undefined,
     });
     return;
   }
 
   printHeader(standard);
   printAbout(standard, draftsOf(standard, standards), repositories);
-  printTools(tools);
+  if (tools) printTools(tools);
+  else printToolCounts(standard);
+  if (unavailable.length > 0) {
+    console.log(
+      ansis.dim(`\nYour account can't see the names of the ${unavailable.join(" and ")} in this coding standard.`),
+    );
+  }
 }
 
 function printHeader(standard: CodingStandard): void {
@@ -180,13 +207,17 @@ function printHeader(standard: CodingStandard): void {
 function printAbout(
   standard: CodingStandard,
   drafts: CodingStandard[],
-  repositories: string[],
+  repositories: string[] | undefined,
 ): void {
   const table = createTable();
   const languages = [...standard.languages].sort((a, b) => a.localeCompare(b));
   table.push(
     { Languages: withCount(languages) },
-    { Repositories: withCount(repositories) },
+    {
+      Repositories: repositories
+        ? withCount(repositories)
+        : exact(standard.meta.linkedRepositoriesCount),
+    },
   );
   if (drafts.length > 0) {
     table.push({
@@ -200,6 +231,16 @@ const withCount = (names: string[]): string =>
   names.length === 0
     ? formatNameList(names)
     : `${exact(names.length)}: ${formatNameList(names)}`;
+
+/** The counts from the list of standards, for an account that can't see the tools. */
+function printToolCounts({ meta }: CodingStandard): void {
+  const table = createTable();
+  table.push(
+    { "Enabled tools": exact(meta.enabledToolsCount) },
+    { "Enabled patterns": exact(meta.enabledPatternsCount) },
+  );
+  console.log(`\n${table.toString()}`);
+}
 
 function printTools(tools: StandardTool[]): void {
   if (tools.length === 0) {
