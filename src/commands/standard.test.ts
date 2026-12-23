@@ -128,7 +128,7 @@ describe("standard command", () => {
       expect(output).toMatch(/Enabled tools\s+2/);
       expect(output).toMatch(/Enabled patterns\s+70/);
       expect(output).toContain(
-        "Your account can't see the names of the repositories and tools in this coding standard.",
+        "Your account doesn't have permissions to see the names of the repositories and tools in this coding standard.",
       );
       // `--tool` needs the same permission.
       expect(output).not.toContain("--tool");
@@ -154,7 +154,7 @@ describe("standard command", () => {
     api.listCodingStandardRepositories.mockRejectedValue(apiError(403, "No") as any);
     const output = await run("Backend");
     expect(output).toContain("Bandit");
-    expect(output).toContain("Your account can't see the names of the repositories in this");
+    expect(output).toContain("Your account doesn't have permissions to see the names of the repositories in this");
   });
 
   it("still fails on any other error", async () => {
