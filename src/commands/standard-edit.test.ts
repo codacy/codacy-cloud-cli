@@ -711,7 +711,15 @@ describe("standard command: editing", () => {
       expect(api.deleteCodingStandard).not.toHaveBeenCalled();
     });
 
-    it("explains a name in use, because the user didn't choose one", async () => {
+    it("passes on the reason when someone else just took the new name", async () => {
+      api.createCodingStandard.mockRejectedValue(apiError(409, "The name Services is already in use"));
+      const message = await fails("--rename", "Services", "-y");
+      expect(message).toContain("The name Services is already in use");
+      expect(message).not.toContain("updated Backend");
+      liveIsUntouched();
+    });
+
+    it("explains a name in use when the edit keeps the name", async () => {
       api.createCodingStandard.mockRejectedValue(apiError(409, "The name Backend is already in use"));
       expect(await fails("--disable-tools", "pylint", "-y")).toContain(
         "Nothing was changed. Someone else just updated Backend, or another coding standard has the same name. Run 'codacy standards gh test-org' to check.",
