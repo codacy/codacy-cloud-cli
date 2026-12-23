@@ -285,7 +285,7 @@ async function findPatterns(
   const missing = ids.filter((id) => !found.has(id));
   if (missing.length > 0) {
     throw new Error(
-      `${pluralize("Pattern", missing.length)} not found in ${sanitizeText(standard.name)}: ${list(missing)}. Pattern IDs are case-sensitive. To find them, run 'codacy patterns ${sanitizeText(provider)} ${sanitizeText(organization)} <repository> <tool> --search <text>'.`,
+      `${pluralize("Pattern", missing.length)} not found in ${sanitizeText(standard.name)}: ${list(missing)}. Pattern IDs are case-sensitive. Run 'codacy standard --help' to see how to find them.`,
     );
   }
   return ids.flatMap((id) => found.get(id) ?? []);

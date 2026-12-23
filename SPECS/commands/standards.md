@@ -156,9 +156,9 @@ The user doesn't have to name the tool of a pattern. Pattern IDs are unique acro
 tools (25,713 checked), and most start with the tool's `prefix`. Tools without a
 prefix are searched one by one.
 
-There is no command that lists every pattern of a standard. The help and the
-"not found" error point to the commands that show pattern IDs: `standard --tool`,
-`patterns` and `issue`.
+There is no command that lists every pattern of a standard. The help shows
+the commands that print pattern IDs (`standard --tool`, `patterns` and `issue`), and
+the "not found" error points to the help.
 
 **Open drafts get a warning before the question.** Publishing deletes every draft
 made from the same standard, also other people's. The app doesn't mention this. The
