@@ -1,5 +1,11 @@
 # @codacy/codacy-cloud-cli
 
+## 1.19.1
+
+### Patch Changes
+
+- [#91](https://github.com/codacy/codacy-cloud-cli/pull/91) [`cb7b18f`](https://github.com/codacy/codacy-cloud-cli/commit/cb7b18fa8d803065d9fdfbe0ab6297c6b4b611a0) Thanks [@claudiacodacy](https://github.com/claudiacodacy)! - `standard`, `issues --tools`, `ignore-rules` and `ignore-rule` now accept hyphens for the spaces in a tool name, for example `php-mess-detector`, as `tool`, `pattern` and `patterns` already do.
+
 ## 1.19.0
 
 ### Minor Changes
