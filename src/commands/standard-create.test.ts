@@ -322,7 +322,7 @@ describe("standard command: creating", () => {
     ])("keeps the copy and names it when %s", async (_name, breakRename, reason) => {
       breakRename();
       expect(await createFails("--from-standard", "Backend", "-y")).toContain(
-        `Codacy made the copy as Copy of Backend (ID 20), but didn't finish renaming it to Strict. ${reason} If the copy is still there, run 'codacy standard gh test-org 20 --rename "Strict"' to finish.`,
+        `Codacy made the copy as Copy of Backend (ID 20), but didn't finish renaming it to Strict. ${reason} If the copy is still there, run 'codacy standard gh test-org 20 --rename <name>' to finish.`,
       );
       // Its draft is gone.
       expect(standards.map((s) => s.name)).toEqual(["Backend", "AI Policy", "Copy of Backend"]);
