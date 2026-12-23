@@ -1,5 +1,7 @@
 import ansis from "ansis";
+import { formatExactCount } from "./formatting";
 import { ToolCatalog } from "./ignore-rules";
+import { confirmAction } from "./prompt";
 import { mapWithConcurrency } from "./repo-tree";
 import { pickDeep } from "./output";
 import { fetchAllPages } from "./pagination";
@@ -13,6 +15,8 @@ const PAGE_SIZE = 100;
 
 // One request per enabled tool, and a broad standard enables more than 30.
 const TOOL_CONCURRENCY = 10;
+
+const ABORT_HINT = "Pass --skip-confirmation (-y) to bypass this prompt in CI or scripts.";
 
 export const ACCOUNT_TOKEN_REASON =
   "coding standards are managed at the organization level";
@@ -88,6 +92,14 @@ export function resolveStandard(
     );
   }
   return matches[0];
+}
+
+/** Stops a change to a draft: it does nothing until someone publishes it. */
+export function refuseDraft(standard: CodingStandard): void {
+  if (!standard.isDraft) return;
+  throw new Error(
+    `${sanitizeText(standard.name)} (ID ${standard.id}) is a draft. Only live coding standards can be changed here.`,
+  );
 }
 
 // Every page: the linked repositories are what a standard reaches.
@@ -205,4 +217,54 @@ export function formatNameList(names: string[], max = 10): string {
   const shown = names.slice(0, max).map((n) => sanitizeText(n)).join(", ");
   const rest = names.length - max;
   return rest > 0 ? `${shown} ${ansis.dim(`and ${rest} more`)}` : shown;
+}
+
+export const withCount = (names: string[], max?: number): string =>
+  names.length === 0
+    ? formatNameList(names)
+    : `${formatExactCount(names.length)}: ${formatNameList(names, max)}`;
+
+export function printStandardHeader(
+  standard: CodingStandard,
+  print = console.log,
+): void {
+  const tags = [
+    ...(standard.isDraft ? [ansis.yellow("Draft")] : []),
+    ...(standard.isDefault ? [ansis.green("Default")] : []),
+  ];
+  print(
+    `\n${[`${ansis.bold(sanitizeText(standard.name))} ${ansis.dim(`(ID ${standard.id})`)}`, ...tags].join(" | ")}\n`,
+  );
+}
+
+/**
+ * Show a plan and ask. Returns true only when the changes can be sent. In every
+ * other case this has already printed the outcome.
+ */
+export async function confirmPlan(plan: {
+  json: boolean;
+  dryRun: boolean;
+  skipConfirmation: boolean;
+  isEmpty: boolean;
+  question: string;
+  print: (print: (text: string) => void) => void;
+  report: (extra?: object) => void;
+}): Promise<boolean> {
+  const { json, dryRun, skipConfirmation, isEmpty, question, print, report } = plan;
+  if (!json) print(console.log);
+
+  if (isEmpty || dryRun) {
+    if (json) report();
+    else if (isEmpty) console.log(ansis.dim("Nothing to change."));
+    else console.log(ansis.dim("Dry run — nothing was changed. Drop --dry-run to apply."));
+    return false;
+  }
+
+  // stdout is for the JSON document, so the plan goes next to the question.
+  if (json && !skipConfirmation) print(console.error);
+  if (skipConfirmation || (await confirmAction(question))) return true;
+
+  if (json) report({ aborted: true });
+  else console.log(ansis.dim(`Aborted — nothing was changed. ${ABORT_HINT}`));
+  return false;
 }

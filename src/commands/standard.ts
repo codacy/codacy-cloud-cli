@@ -17,32 +17,42 @@ import {
   printPatternCards,
 } from "../utils/formatting";
 import { ToolCatalog, splitList } from "../utils/ignore-rules";
-import { confirmAction } from "../utils/prompt";
+import { parseNameValue } from "../utils/options";
 import { mapWithConcurrency } from "../utils/repo-tree";
 import {
   ACCOUNT_TOKEN_REASON,
   StandardTool,
+  confirmPlan,
   draftsOf,
   fetchEnabledPatterns,
   fetchStandardRepositories,
   fetchStandardTools,
   fetchStandards,
   formatNameList,
+  printStandardHeader,
+  refuseDraft,
   resolveStandard,
   standardJson,
+  withCount,
 } from "../utils/coding-standards";
+import { editStandard } from "./standard-edit";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
 import { OrganizationService } from "../api/client/services/OrganizationService";
 import { ApiError } from "../api/client/core/ApiError";
+import type { ConfiguredParameter } from "../api/client/models/ConfiguredParameter";
 import type { CodingStandard } from "../api/client/models/CodingStandard";
-
-const ABORT_HINT = "Pass --skip-confirmation (-y) to bypass this prompt in CI or scripts.";
 
 // Cap on concurrent repository lookups, one per name given.
 const LOOKUP_CONCURRENCY = 10;
 
 interface Options {
   tool?: string;
+  enableTool?: string[];
+  disableTool?: string[];
+  enablePattern?: string[];
+  disablePattern?: string[];
+  parameter?: ConfiguredParameter[];
+  discardDrafts?: boolean;
   linkRepos?: string[];
   unlinkRepos?: string[];
   setDefault?: boolean;
@@ -51,26 +61,38 @@ interface Options {
   skipConfirmation?: boolean;
 }
 
-// Commander passes the earlier value when a flag is repeated.
-function parseRepositoryList(value: string, previous: string[] = []): string[] {
-  const names = splitList(value);
-  if (names.length === 0) {
-    throw new InvalidArgumentError("Name at least one repository.");
-  }
-  return [...previous, ...names];
-}
+/** Commander passes the earlier value when a flag is repeated. */
+const listOption =
+  (item: string) =>
+  (value: string, previous: string[] = []): string[] => {
+    const names = splitList(value);
+    if (names.length === 0) {
+      throw new InvalidArgumentError(`Name at least one ${item}.`);
+    }
+    return [...previous, ...names];
+  };
 
 export function registerStandardCommand(program: Command) {
   program
     .command("standard")
     .alias("std")
-    .description("Show a coding standard, link or unlink repositories, or set it as default")
+    .description("Show or edit a coding standard, link or unlink repositories, or set it as default")
     .argument("<provider>", "git provider (gh, gl, or bb)")
     .argument("<organization>", "organization name")
     .argument("<standard>", "coding standard name or ID")
     .option("-t, --tool <tool>", "list the patterns this tool has enabled in the coding standard (tool name or UUID)")
-    .option("-L, --link-repos <repositories>", "link these repositories to the coding standard (comma-separated names)", parseRepositoryList)
-    .option("-K, --unlink-repos <repositories>", "unlink these repositories from the coding standard (comma-separated names)", parseRepositoryList)
+    .option("-e, --enable-tool <tools>", "turn on these tools (comma-separated names or UUIDs)", listOption("tool"))
+    .option("-d, --disable-tool <tools>", "turn off these tools (comma-separated names or UUIDs)", listOption("tool"))
+    .option("-E, --enable-pattern <patterns>", "turn on these patterns (comma-separated IDs)", listOption("pattern"))
+    .option("-D, --disable-pattern <patterns>", "turn off these patterns (comma-separated IDs)", listOption("pattern"))
+    .option(
+      "-p, --parameter <name=value>",
+      "set a parameter of the pattern in --enable-pattern (repeatable)",
+      (value: string, previous: ConfiguredParameter[] = []) => [...previous, parseNameValue(value)],
+    )
+    .option("-X, --discard-drafts", "edit the coding standard even if that deletes its open drafts")
+    .option("-L, --link-repos <repositories>", "link these repositories to the coding standard (comma-separated names)", listOption("repository"))
+    .option("-K, --unlink-repos <repositories>", "unlink these repositories from the coding standard (comma-separated names)", listOption("repository"))
     .option("-S, --set-default", "apply the coding standard to repositories added from now on")
     .option("-U, --unset-default", "stop applying the coding standard to repositories added from now on")
     .option("--dry-run", "show what would change, change nothing")
@@ -84,6 +106,8 @@ Examples:
   $ codacy standard gh my-org 12345
   $ codacy standard gh my-org "Backend" --tool bandit
   $ codacy standard gh my-org "Backend" --output json
+  $ codacy standard gh my-org "Backend" --disable-tool pylint --enable-pattern Bandit_B101 --dry-run
+  $ codacy standard gh my-org "Backend" --enable-pattern Lizard_nloc-medium --parameter threshold=80
   $ codacy standard gh my-org "Backend" --link-repos api,billing --dry-run
   $ codacy standard gh my-org "Backend" --link-repos api --unlink-repos web
   $ codacy standard gh my-org "Backend" --set-default -y`,
@@ -96,12 +120,13 @@ Examples:
       options: Options,
     ) {
       try {
-        const update = isUpdate(options);
-        rejectIncoherentOptions(options, update);
+        rejectIncoherentOptions(options);
         resolveAccountAuth(this, ACCOUNT_TOKEN_REASON);
         const json = getOutputFormat(this) === "json";
         const org = { provider, organization };
-        if (update) {
+        if (isEdit(options)) {
+          await editStandard(provider, organization, nameOrId, options, json);
+        } else if (isUpdate(options)) {
           await updateStandard(org, nameOrId, options, json);
         } else if (options.tool !== undefined) {
           await showToolPatterns(org, nameOrId, options.tool, json);
@@ -117,16 +142,30 @@ Examples:
 const isUpdate = (o: Options): boolean =>
   Boolean(o.linkRepos || o.unlinkRepos || o.setDefault || o.unsetDefault);
 
-function rejectIncoherentOptions(o: Options, update: boolean): void {
+const isEdit = (o: Options): boolean =>
+  Boolean(o.enableTool || o.disableTool || o.enablePattern || o.disablePattern);
+
+function rejectIncoherentOptions(o: Options): void {
   if (o.setDefault && o.unsetDefault) {
     throw new Error("--set-default and --unset-default can't be used together.");
   }
-  if (update && o.tool !== undefined) {
+  if (o.parameter && new Set(o.enablePattern).size !== 1) {
+    throw new Error("--parameter needs --enable-pattern with one pattern. A pattern that is already on stays on.");
+  }
+  if (o.discardDrafts && !isEdit(o)) {
+    throw new Error("--discard-drafts only applies to changes to tools and patterns.");
+  }
+  // An edit publishes a new version with a new ID. The other changes don't.
+  if (isEdit(o) && isUpdate(o)) {
+    throw new Error("Change tools and patterns in one command, and repositories and the default setting in another.");
+  }
+  const changes = isEdit(o) || isUpdate(o);
+  if (changes && o.tool !== undefined) {
     throw new Error("--tool only shows patterns. It can't be combined with a change.");
   }
-  if (!update && (o.dryRun || o.skipConfirmation)) {
+  if (!changes && (o.dryRun || o.skipConfirmation)) {
     throw new Error(
-      `${o.dryRun ? "--dry-run" : "--skip-confirmation"} only applies to --link-repos, --unlink-repos, --set-default or --unset-default.`,
+      `${o.dryRun ? "--dry-run" : "--skip-confirmation"} only applies to a change, such as --enable-tool or --link-repos.`,
     );
   }
 }
@@ -184,7 +223,7 @@ async function showStandard(
     return;
   }
 
-  printHeader(standard);
+  printStandardHeader(standard);
   printAbout(standard, draftsOf(standard, standards), repositories);
   if (tools) printTools(tools);
   else printToolCounts(standard);
@@ -193,16 +232,6 @@ async function showStandard(
       ansis.dim(`\nYour account doesn't have permissions to see the names of the ${unavailable.join(" and ")} in this coding standard.`),
     );
   }
-}
-
-function printHeader(standard: CodingStandard, print = console.log): void {
-  const tags = [
-    ...(standard.isDraft ? [ansis.yellow("Draft")] : []),
-    ...(standard.isDefault ? [ansis.green("Default")] : []),
-  ];
-  print(
-    `\n${[`${ansis.bold(sanitizeText(standard.name))} ${ansis.dim(`(ID ${standard.id})`)}`, ...tags].join(" | ")}\n`,
-  );
 }
 
 function printAbout(
@@ -227,11 +256,6 @@ function printAbout(
   }
   console.log(table.toString());
 }
-
-const withCount = (names: string[]): string =>
-  names.length === 0
-    ? formatNameList(names)
-    : `${exact(names.length)}: ${formatNameList(names)}`;
 
 /** The counts from the list of standards, for an account that can't see the tools. */
 function printToolCounts({ meta }: CodingStandard): void {
@@ -309,7 +333,7 @@ async function showToolPatterns(
     return;
   }
 
-  printHeader(standard);
+  printStandardHeader(standard);
   const toolName = sanitizeText(tool.name);
   if (!tool.isEnabled) {
     console.log(ansis.dim(`${toolName} is not enabled in this coding standard.`));
@@ -345,43 +369,32 @@ async function updateStandard(
     changes.link.length + changes.unlink.length === 0 &&
     changes.isDefault === undefined;
 
-  const report = (applied: boolean, extra: object = {}) =>
+  const report = (extra: object = {}) =>
     printJson({
       standard: pickDeep(standard, ["id", "name"]),
       dryRun,
-      applied,
+      applied: false,
       changes,
       unchanged,
       ...extra,
     });
 
-  if (!json) printPlan(standard, changes, unchanged);
-
-  if (isEmpty || dryRun) {
-    if (json) report(false);
-    else if (isEmpty) console.log(ansis.dim("Nothing to change."));
-    else console.log(ansis.dim("Dry run — nothing was changed. Drop --dry-run to apply."));
-    return;
-  }
-
   const name = sanitizeText(standard.name);
-  // stdout is for the JSON document, so the plan goes next to the question.
-  if (json && !options.skipConfirmation) {
-    printPlan(standard, changes, unchanged, console.error);
-  }
-  const confirmed =
-    options.skipConfirmation ||
-    (await confirmAction(`Update ${name}: ${summarize(changes)}?`));
-  if (!confirmed) {
-    if (json) report(false, { aborted: true });
-    else console.log(ansis.dim(`Aborted — nothing was changed. ${ABORT_HINT}`));
-    return;
-  }
+  const confirmed = await confirmPlan({
+    json,
+    dryRun,
+    skipConfirmation: Boolean(options.skipConfirmation),
+    isEmpty,
+    question: `Update ${name}: ${summarize(changes)}?`,
+    print: (print) => printPlan(standard, changes, unchanged, print),
+    report,
+  });
+  if (!confirmed) return;
 
   const failed = await applyChanges(org, standard.id, changes);
   if (failed.length > 0) process.exitCode = 1;
   if (json) {
-    report(true, { failed });
+    report({ applied: true, failed });
     return;
   }
   if (failed.length > 0) {
@@ -403,12 +416,7 @@ async function planUpdate(
     nameOrId,
     `codacy standards ${provider} ${organization}`,
   );
-  // Links made on a draft do nothing until someone publishes it.
-  if (standard.isDraft) {
-    throw new Error(
-      `${sanitizeText(standard.name)} (ID ${standard.id}) is a draft. Only live coding standards can be changed here.`,
-    );
-  }
+  refuseDraft(standard);
 
   const linkRequested = options.linkRepos ?? [];
   const unlinkRequested = options.unlinkRepos ?? [];
@@ -512,12 +520,11 @@ function printPlan(
   standard: CodingStandard,
   changes: Changes,
   unchanged: Changes,
-  print = console.log,
+  print: (text: string) => void,
 ): void {
-  printHeader(standard, print);
+  printStandardHeader(standard, print);
   // Every name: these are the repositories the command is about to change.
-  const names = (repositories: string[]) =>
-    `${exact(repositories.length)}: ${formatNameList(repositories, Infinity)}`;
+  const names = (repositories: string[]) => withCount(repositories, Infinity);
 
   const table = createTable();
   if (changes.link.length > 0) table.push({ Link: names(changes.link) });
