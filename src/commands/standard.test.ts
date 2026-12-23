@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Command } from "commander";
 import { registerStandardCommand } from "./standard";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
-import { RepositoryService } from "../api/client/services/RepositoryService";
+import { OrganizationService } from "../api/client/services/OrganizationService";
 import { ApiError } from "../api/client/core/ApiError";
 import { confirmAction } from "../utils/prompt";
 import { ToolsService } from "../api/client/services/ToolsService";
@@ -10,7 +10,7 @@ import { consoleOutput } from "../test-support";
 
 vi.mock("../api/client/services/CodingStandardsService");
 vi.mock("../api/client/services/ToolsService");
-vi.mock("../api/client/services/RepositoryService");
+vi.mock("../api/client/services/OrganizationService");
 vi.mock("../utils/prompt", () => ({ confirmAction: vi.fn() }));
 vi.mock("../utils/credentials", () => ({ loadCredentials: vi.fn(() => null) }));
 const BANDIT = "11111111-1111-1111-1111-111111111111";
@@ -351,17 +351,19 @@ describe("standard command", () => {
   });
 
   describe("changes", () => {
-    const known = ["api", "billing", "web", "docs"];
+    const known = ["api", "billing", "web", "docs", "web-old", "group/docs"];
+    const listRepositories = vi.mocked(OrganizationService, { deep: true })
+      .listOrganizationRepositories;
     const link = ["--link-repos", "web,docs"];
 
     beforeEach(() => {
       // Linked now: api and billing.
-      vi.mocked(RepositoryService, { deep: true }).getRepository.mockImplementation(((
-        _p: string, _o: string, name: string,
+      listRepositories.mockImplementation(((
+        _p: string, _o: string, _cursor: string, _limit: number, search: string,
       ) =>
-        known.includes(name)
-          ? Promise.resolve({ data: { name } })
-          : Promise.reject(apiError(404, "Could not find repository"))) as any);
+        Promise.resolve({
+          data: known.filter((name) => name.includes(search)).map((name) => ({ name })),
+        })) as any);
       api.applyCodingStandardToRepositories.mockResolvedValue({
         data: { successful: [], failed: [] },
       } as any);
@@ -488,10 +490,50 @@ describe("standard command", () => {
       nothingWritten();
     });
 
-    it("doesn't report another API error as an unknown repository", async () => {
-      vi.mocked(RepositoryService, { deep: true }).getRepository.mockRejectedValue(
-        apiError(500, "Server trouble") as any,
+    it("checks names against every repository in Codacy, so managers aren't blocked", async () => {
+      await run("Backend", "--link-repos", "web", "--dry-run");
+      expect(listRepositories).toHaveBeenCalledExactlyOnceWith(
+        "gh", "test-org", undefined, 100, "web", "AllSynced",
       );
+    });
+
+    it("tells members that they need Write, before the name check", async () => {
+      api.listCodingStandardRepositories.mockRejectedValue(
+        apiError(403, "No Write permission on Organization") as any,
+      );
+      await expect(run("Backend", ...link, "--dry-run")).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("No Write permission on Organization");
+      expect(listRepositories).not.toHaveBeenCalled();
+    });
+
+    it("doesn't accept part of a name or another case", async () => {
+      await expect(
+        run("Backend", "--link-repos", "we,Web", "--dry-run"),
+      ).rejects.toThrow("process.exit called");
+      expect(errors()).toContain("Repositories not found in test-org: we, Web.");
+      nothingWritten();
+    });
+
+    it("finds a name on a later page of the search", async () => {
+      listRepositories
+        .mockResolvedValueOnce({
+          data: [{ name: "web-old" }],
+          pagination: { cursor: "2" },
+        } as any)
+        .mockResolvedValueOnce({ data: [{ name: "web" }] } as any);
+      const output = await run("Backend", "--link-repos", "web", "--dry-run");
+      expect(output).toMatch(/Link\s+1: web/);
+      expect(listRepositories.mock.calls[1][2]).toBe("2");
+    });
+
+    it("searches for a valid part of a name with characters the search refuses", async () => {
+      const output = await run("Backend", "--link-repos", "group/docs", "--dry-run");
+      expect(listRepositories.mock.calls[0][4]).toBe("group");
+      expect(output).toMatch(/Link\s+1: group\/docs/);
+    });
+
+    it("doesn't report another API error as an unknown repository", async () => {
+      listRepositories.mockRejectedValue(apiError(500, "Server trouble") as any);
       await expect(run("Backend", ...link, "-y")).rejects.toThrow("process.exit called");
       expect(errors()).toContain("Server trouble");
       expect(errors()).not.toContain("not found");

@@ -32,7 +32,7 @@ import {
   standardJson,
 } from "../utils/coding-standards";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
-import { RepositoryService } from "../api/client/services/RepositoryService";
+import { OrganizationService } from "../api/client/services/OrganizationService";
 import { ApiError } from "../api/client/core/ApiError";
 import type { CodingStandard } from "../api/client/models/CodingStandard";
 
@@ -413,12 +413,14 @@ async function planUpdate(
   const linkRequested = options.linkRepos ?? [];
   const unlinkRequested = options.unlinkRepos ?? [];
   const changesRepositories = linkRequested.length + unlinkRequested.length > 0;
-  const [link, unlink, linkedNow] = await Promise.all([
+  // First, because it tells members that they need Write. The name check would
+  // only answer "Resource not found".
+  const linkedNow = changesRepositories
+    ? await fetchStandardRepositories(provider, organization, standard.id)
+    : [];
+  const [link, unlink] = await Promise.all([
     resolveRepositories(provider, organization, linkRequested),
     resolveRepositories(provider, organization, unlinkRequested),
-    changesRepositories
-      ? fetchStandardRepositories(provider, organization, standard.id)
-      : [],
   ]);
   const inBoth = link.filter((r) => unlink.includes(r));
   if (inBoth.length > 0) {
@@ -450,39 +452,60 @@ async function planUpdate(
 }
 
 /**
- * The names as Codacy spells them, without repeats. Codacy refuses unknown
- * names too, but only on the real update: a dry run has to check them itself.
+ * The names without repeats, after checking that they all exist. Codacy refuses
+ * unknown names too, but only on the real update: a dry run has to check them
+ * itself.
+ *
+ * `AllSynced` lists every repository added to Codacy. `getRepository` would
+ * answer 404 to organization managers for repositories they can't open on the
+ * Git provider, although Codacy lets them link those.
  */
 async function resolveRepositories(
   provider: string,
   organization: string,
   requested: string[],
 ): Promise<string[]> {
+  const names = [...new Set(requested)];
   const found = new Set<string>();
-  const missing: string[] = [];
-  await mapWithConcurrency(
-    [...new Set(requested)],
-    LOOKUP_CONCURRENCY,
-    async (name) => {
-      try {
-        const { data } = await RepositoryService.getRepository(
-          provider,
-          organization,
-          name,
-        );
-        found.add(data.name);
-      } catch (err) {
-        if (!(err instanceof ApiError) || err.status !== 404) throw err;
-        missing.push(name);
-      }
-    },
-  );
+  await mapWithConcurrency(names, LOOKUP_CONCURRENCY, async (name) => {
+    if (await repositoryExists(provider, organization, name)) found.add(name);
+  });
+  const missing = names.filter((name) => !found.has(name));
   if (missing.length > 0) {
     throw new Error(
       `${pluralize("Repository", missing.length)} not found in ${sanitizeText(organization)}: ${missing.map((r) => sanitizeText(r)).join(", ")}. Names are case-sensitive. Nothing was changed.`,
     );
   }
-  return [...found].sort((a, b) => a.localeCompare(b));
+  return names.sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * The search matches any part of a name, so look for the exact one. It refuses
+ * characters such as `/` and spaces, so search for the longest part without them.
+ */
+async function repositoryExists(
+  provider: string,
+  organization: string,
+  name: string,
+): Promise<boolean> {
+  const [search] = (name.match(/[A-Za-z0-9._-]+/g) ?? []).sort(
+    (a, b) => b.length - a.length,
+  );
+  let cursor: string | undefined;
+  do {
+    const { data, pagination } =
+      await OrganizationService.listOrganizationRepositories(
+        provider,
+        organization,
+        cursor,
+        100,
+        search,
+        "AllSynced",
+      );
+    if (data.some((repository) => repository.name === name)) return true;
+    cursor = pagination?.cursor;
+  } while (cursor);
+  return false;
 }
 
 function printPlan(

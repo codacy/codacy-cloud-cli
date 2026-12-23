@@ -21,7 +21,7 @@ repository-token whitelist, so both commands call `resolveAccountAuth`.
 | `listCodingStandardRepositories` | `standard` (every page) |
 | `listCodingStandardPatterns` | `standard --tool` (every page, `enabled=true`) |
 | `listTools` | `standard`, for tool names |
-| `getRepository` | `standard --link-repos` / `--unlink-repos`, once per name (10 at a time) |
+| `listOrganizationRepositories` | `standard --link-repos` / `--unlink-repos`, with `filter=AllSynced`, one search per name (10 at a time) |
 | `applyCodingStandardToRepositories` | `standard --link-repos` / `--unlink-repos`, one request for both lists |
 | `setDefaultCodingStandard` | `standard --set-default` / `--unset-default` |
 
@@ -87,6 +87,11 @@ order:
 2. Look up every repository name. Unknown names are an error that lists all of
    them. Names are case-sensitive, as in the API. The API also refuses unknown
    names, but only on the real update, so a dry run has to check them itself.
+   The check uses `listOrganizationRepositories` with `AllSynced`, as the app's
+   repository picker does. `getRepository` answers 404 to organization managers
+   for repositories they can't open on the Git provider, although they can link
+   them. The standard's own repositories are read first: that call answers 403 to
+   members, and the search only answers "Resource not found".
 3. Compare with what is in place. Only real changes are sent. The rest is shown
    as "Already linked", "Not linked" and so on. If nothing is left, the command
    stops there and exits 0.
@@ -131,5 +136,5 @@ Names matter because an edited standard can get a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (49) + `coding-standards.test.ts`
-(11) + 3 refusal cases in `repository-token-refusals.test.ts` = 73.
+`standards.test.ts` (10) + `standard.test.ts` (54) + `coding-standards.test.ts`
+(11) + 3 refusal cases in `repository-token-refusals.test.ts` = 78.
