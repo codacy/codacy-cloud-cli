@@ -711,7 +711,7 @@ async function afterDiscarding(
       );
     }
     return new Error(
-      `${reason}. Nothing was changed, but the draft with ID ${draftId} couldn't be deleted.`,
+      `${reason}. Nothing was changed, but the draft with ID ${draftId} couldn't be deleted. Run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${draftId} --delete' to delete it.`,
     );
   }
 }

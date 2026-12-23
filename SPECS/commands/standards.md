@@ -1,12 +1,12 @@
 # `standards` / `standard`
 
-Status: ✅ List, show, create, link, set default, and edit done — [OD-1563](https://linear.app/codacy/issue/OD-1563)
+Status: ✅ List, show, create, link, set default, edit, and delete done — [OD-1563](https://linear.app/codacy/issue/OD-1563)
 
 An organization's coding standards. Until these commands, the CLI could only link
 a standard to a repository or unlink it (`repository --link-standard <id>`), and
 nothing could list the IDs. `standards` is read-only. `standard` can create a
-standard, link and unlink repositories, change the default setting, and edit
-tools, patterns, the name and languages.
+standard, link and unlink repositories, change the default setting, edit tools,
+patterns, the name and languages, and delete a standard.
 
 ## API
 
@@ -30,7 +30,7 @@ repository-token whitelist, so both commands call `resolveAccountAuth`.
 | `getRepository`, `listRepositoryTools` | `standard --create --from-repository` |
 | `updateCodingStandardToolConfiguration` | an edit, once per changed tool. Drafts only |
 | `promoteDraftCodingStandard` | an edit and `--create`: publishes the draft |
-| `getCodingStandard`, `deleteCodingStandard` | an edit or `--create` that failed: checks if the draft is live, and deletes it if not |
+| `getCodingStandard`, `deleteCodingStandard` | an edit or `--create` that failed: checks if the draft is live, and deletes it if not. `--delete` uses both too |
 
 ## `standards <provider> <organization>` (alias `stds`)
 
@@ -77,6 +77,7 @@ organization, 8 of 10 standards had equal numbers and two old ones differed
 | `-K, --unlink-repos <repositories>` | unlink these repositories (comma-separated names, repeatable) |
 | `-S, --set-default` | apply the standard to repositories added from now on |
 | `-U, --unset-default` | stop applying it to repositories added from now on |
+| `-x, --delete` | delete the standard permanently, and its drafts. A draft can be deleted too |
 | `--dry-run` | show what would change, change nothing |
 | `-y, --skip-confirmation` | skip the confirmation prompt |
 
@@ -264,6 +265,26 @@ so Codacy reports the repositories that it couldn't link.
 | The rename of a copy fails | The copy stays under the name Codacy gave it, as in the app. The error gives its name and ID, and the command that finishes the rename |
 | Linking or the default setting fails | The standard stays. The error gives its ID and says what is missing |
 
+### Deleting
+
+`--delete` works on a live standard or a draft, and only with `--dry-run` and `-y`.
+The short flag is `-x`, because `-D` turns off patterns here.
+
+- The preview lists the linked repositories. They go back to their own settings for
+  the tools that no other standard covers. The app says the same.
+- **Deleting a live standard deletes the drafts made from it**, also other people's
+  (`ON DELETE CASCADE` on `source_standard_id`). The app doesn't mention this. The
+  command warns as in an edit, and matches the drafts by name for the same reason. It can miss
+  a renamed draft, so the preview always says that the drafts go too.
+- **A draft is read again just before the delete.** Publishing keeps the ID, so it can be
+  a live standard by the time the user says yes. The command then stops.
+- Deleting a draft changes nothing else. The app doesn't show drafts, so this is the
+  way to remove one.
+- The repositories are read before the question. That call needs Write, so a member
+  gets the API's message first.
+- A 4xx passes on the API's reason. After a 5xx or no answer, the standard can be gone,
+  so the error says how to check.
+
 ### Finding a standard
 
 1. A number that is the ID of a standard, live or draft.
@@ -291,6 +312,8 @@ Names matter because an edited standard gets a new ID.
   (`{ id, toolUuid, tool, enabled?, parameters? }`), and with those flags `name` and
   `languages` (`{ add, remove }`). `standard.id` is the old ID and
   `newId` the one to use after the update.
+- `standard --delete`: `{ standard: { id, name }, dryRun, applied, isDraft, isDefault, repositories, draftIds, aborted? }`.
+  For a draft, `repositories` are the ones it would have after a publish.
 - `standard --create`: `{ standard: { name }, dryRun, applied, source, languages, tools, repositories, isDefault, newId?, failed?, aborted? }`.
   `source` has `repository` or `standardId`, and is empty with `--languages`. `tools` has
   `{ uuid, name }` for the tools that are on.
@@ -298,7 +321,8 @@ Names matter because an edited standard gets a new ID.
 ## Tests
 
 `standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (78) +
-`standard-create.test.ts` (45) + `coding-standards.test.ts` (11) + 5 refusal cases in
-`repository-token-refusals.test.ts` = 203. `standard-edit.test.ts` and
+`standard-create.test.ts` (45) + `standard-delete.test.ts` (23) +
+`coding-standards.test.ts` (11) + 6 refusal cases in
+`repository-token-refusals.test.ts` = 227. `standard-edit.test.ts` and
 `standard-create.test.ts` run against a fake that keeps state and copies what Codacy
 does by itself in a draft.

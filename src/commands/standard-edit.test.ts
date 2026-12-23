@@ -676,7 +676,7 @@ describe("standard command: editing", () => {
       api.updateCodingStandardToolConfiguration.mockRejectedValue(apiError(500, "Trouble"));
       api.deleteCodingStandard.mockRejectedValue(apiError(500, "Trouble"));
       expect(await fails("--disable-tools", "pylint", "-y")).toContain(
-        "Nothing was changed, but the draft with ID 20 couldn't be deleted.",
+        "Nothing was changed, but the draft with ID 20 couldn't be deleted. Run 'codacy standard gh test-org 20 --delete' to delete it.",
       );
     });
 

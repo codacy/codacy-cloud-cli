@@ -199,6 +199,12 @@ const ACCOUNT_ONLY_COMMANDS = [
     neverCalled: () => CodingStandardsService.createCodingStandard,
   },
   {
+    name: "standard --delete",
+    register: registerStandardCommand,
+    argv: ["standard", "gh", "test-org", "Backend", "--delete", "-y"],
+    neverCalled: () => CodingStandardsService.deleteCodingStandard,
+  },
+  {
     name: "standard --create",
     register: registerStandardCommand,
     argv: ["standard", "gh", "test-org", "--create", "Backend", "--languages", "Python", "-y"],

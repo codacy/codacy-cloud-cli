@@ -14,6 +14,7 @@ import {
   allNames,
   confirmPlan,
   planReporter,
+  printDraftWarning,
   printStandardHeader,
   withCount,
 } from "../utils/coding-standards";
@@ -120,14 +121,8 @@ function printEdit(
   notes.push(...automaticChanges(plan));
   if (notes.length > 0) print(ansis.dim(`${notes.join("\n")}\n`));
 
-  // Publishing deletes them, and someone may still need them.
-  const drafts = plan.draftIds.length;
-  if (drafts > 0 && !isEmptyEdit(changes)) {
-    print(
-      ansis.yellow(
-        `${sanitizeText(standard.name)} has ${pluralize("open draft", drafts, true)} (${drafts === 1 ? "ID" : "IDs"} ${plan.draftIds.join(", ")}). This update will delete ${drafts === 1 ? "it" : "them"}.\n`,
-      ),
-    );
+  if (!isEmptyEdit(changes)) {
+    printDraftWarning(standard.name, plan.draftIds, "This update", print);
   }
 }
 
