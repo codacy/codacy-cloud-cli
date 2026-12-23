@@ -3,7 +3,7 @@ import { formatExactCount } from "./formatting";
 import { ToolCatalog } from "./ignore-rules";
 import { confirmAction } from "./prompt";
 import { mapWithConcurrency } from "./repo-tree";
-import { pickDeep } from "./output";
+import { pickDeep, printJson } from "./output";
 import { fetchAllPages } from "./pagination";
 import { sanitizeText } from "./sanitize";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
@@ -162,12 +162,14 @@ export async function fetchStandardTools(
   return tools.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Every page, so the list never looks complete when it isn't.
-export async function fetchEnabledPatterns(
+// Every page, so the list never looks complete when it isn't. The search matches
+// any part of a pattern.
+export async function fetchStandardPatterns(
   provider: string,
   organization: string,
   standardId: number,
   toolUuid: string,
+  { search, enabled }: { search?: string; enabled?: boolean },
 ): Promise<ConfiguredPattern[]> {
   return fetchAllPages((cursor) =>
     CodingStandardsService.listCodingStandardPatterns(
@@ -179,8 +181,8 @@ export async function fetchEnabledPatterns(
       undefined,
       undefined,
       undefined,
-      undefined,
-      true,
+      search,
+      enabled,
       undefined,
       undefined,
       undefined,
@@ -219,6 +221,8 @@ export function formatNameList(names: string[], max = 10): string {
   return rest > 0 ? `${shown} ${ansis.dim(`and ${rest} more`)}` : shown;
 }
 
+export const allNames = (names: string[]): string => formatNameList(names, Infinity);
+
 export const withCount = (names: string[], max?: number): string =>
   names.length === 0
     ? formatNameList(names)
@@ -236,6 +240,18 @@ export function printStandardHeader(
     `\n${[`${ansis.bold(sanitizeText(standard.name))} ${ansis.dim(`(ID ${standard.id})`)}`, ...tags].join(" | ")}\n`,
   );
 }
+
+/** Prints the JSON document of a change. `extra` says how it ended. */
+export const planReporter =
+  (standard: CodingStandard, dryRun: boolean, plan: object) =>
+  (extra: object = {}): void =>
+    printJson({
+      standard: pickDeep(standard, ["id", "name"]),
+      dryRun,
+      applied: false,
+      ...plan,
+      ...extra,
+    });
 
 /**
  * Show a plan and ask. Returns true only when the changes can be sent. In every

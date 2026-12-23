@@ -81,7 +81,7 @@ export const splitList = (value: string): string[] =>
 
 // Resolves tool names to UUIDs, fetching the catalog once.
 export class ToolCatalog {
-  constructor(private tools?: Promise<Tool[]>) {}
+  private tools?: Promise<Tool[]>;
 
   all(): Promise<Tool[]> {
     this.tools ??= fetchAllTools();

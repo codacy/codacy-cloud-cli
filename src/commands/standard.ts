@@ -24,10 +24,12 @@ import {
   StandardTool,
   confirmPlan,
   draftsOf,
-  fetchEnabledPatterns,
+  fetchStandardPatterns,
   fetchStandardRepositories,
   fetchStandardTools,
   fetchStandards,
+  planReporter,
+  allNames,
   formatNameList,
   printStandardHeader,
   refuseDraft,
@@ -324,7 +326,7 @@ async function showToolPatterns(
       (t) => t.uuid === uuid && t.isEnabled,
     );
     const patterns = isEnabled
-      ? await fetchEnabledPatterns(provider, organization, standard.id, uuid)
+      ? await fetchStandardPatterns(provider, organization, standard.id, uuid, { enabled: true })
       : [];
     const tool = { uuid, name: names.get(uuid) ?? uuid, isEnabled };
     return { standard, tool, patterns };
@@ -378,15 +380,7 @@ async function updateStandard(
     changes.link.length + changes.unlink.length === 0 &&
     changes.isDefault === undefined;
 
-  const report = (extra: object = {}) =>
-    printJson({
-      standard: pickDeep(standard, ["id", "name"]),
-      dryRun,
-      applied: false,
-      changes,
-      unchanged,
-      ...extra,
-    });
+  const report = planReporter(standard, dryRun, { changes, unchanged });
 
   const name = sanitizeText(standard.name);
   const confirmed = await confirmPlan({
@@ -442,7 +436,7 @@ async function planUpdate(
   const inBoth = link.filter((r) => unlink.includes(r));
   if (inBoth.length > 0) {
     throw new Error(
-      `--link-repos and --unlink-repos both name ${inBoth.map((r) => sanitizeText(r)).join(", ")}.`,
+      `--link-repos and --unlink-repos both name ${allNames(inBoth)}.`,
     );
   }
 
@@ -490,7 +484,7 @@ async function resolveRepositories(
   const missing = names.filter((name) => !found.has(name));
   if (missing.length > 0) {
     throw new Error(
-      `${pluralize("Repository", missing.length)} not found in ${sanitizeText(organization)}: ${missing.map((r) => sanitizeText(r)).join(", ")}. Names are case-sensitive. Nothing was changed.`,
+      `${pluralize("Repository", missing.length)} not found in ${sanitizeText(organization)}: ${allNames(missing)}. Names are case-sensitive. Nothing was changed.`,
     );
   }
   return names.sort((a, b) => a.localeCompare(b));
@@ -548,8 +542,8 @@ function printPlan(
   if (table.length > 0) print(`${table.toString()}\n`);
 
   const notes = [
-    ...(unchanged.link.length > 0 ? [`Already linked: ${formatNameList(unchanged.link, Infinity)}`] : []),
-    ...(unchanged.unlink.length > 0 ? [`Not linked: ${formatNameList(unchanged.unlink, Infinity)}`] : []),
+    ...(unchanged.link.length > 0 ? [`Already linked: ${allNames(unchanged.link)}`] : []),
+    ...(unchanged.unlink.length > 0 ? [`Not linked: ${allNames(unchanged.unlink)}`] : []),
     ...(unchanged.isDefault === true ? ["Already a default coding standard"] : []),
     ...(unchanged.isDefault === false ? ["Not a default coding standard"] : []),
   ];
@@ -568,7 +562,7 @@ function summarize({ link, unlink, isDefault }: Changes): string {
 }
 
 const couldNotUpdate = (repositories: string[]): string =>
-  `Codacy couldn't update these repositories: ${repositories.map((r) => sanitizeText(r)).join(", ")}.`;
+  `Codacy couldn't update these repositories: ${allNames(repositories)}.`;
 
 /** Apply the changes and return the repositories Codacy couldn't update. */
 async function applyChanges(

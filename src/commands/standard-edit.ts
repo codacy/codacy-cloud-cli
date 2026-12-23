@@ -10,12 +10,13 @@ import {
   planEdit,
 } from "../utils/coding-standard-edit";
 import {
+  allNames,
   confirmPlan,
-  formatNameList,
+  planReporter,
   printStandardHeader,
   withCount,
 } from "../utils/coding-standards";
-import { createTable, pickDeep, printJson } from "../utils/output";
+import { createTable } from "../utils/output";
 import { sanitizeText } from "../utils/sanitize";
 import type { ConfiguredParameter } from "../api/client/models/ConfiguredParameter";
 
@@ -52,19 +53,14 @@ export async function editStandard(
   const isEmpty = isEmptyEdit(changes);
   const name = sanitizeText(standard.name);
 
-  const report = (extra: object = {}) =>
-    printJson({
-      standard: pickDeep(standard, ["id", "name"]),
-      dryRun,
-      applied: false,
-      changes,
-      unchanged,
-      repositories: plan.repositories,
-      unlinkedRepositories: plan.unlinkedRepositories,
-      keptOff: plan.keptOff,
-      draftIds: plan.draftIds,
-      ...extra,
-    });
+  const report = planReporter(standard, dryRun, {
+    changes,
+    unchanged,
+    repositories: plan.repositories,
+    unlinkedRepositories: plan.unlinkedRepositories,
+    keptOff: plan.keptOff,
+    draftIds: plan.draftIds,
+  });
 
   const confirmed = await confirmPlan({
     json,
@@ -116,7 +112,7 @@ function printEdit(
 
   const notes: string[] = [];
   const note = (label: string, names: string[]) => {
-    if (names.length > 0) notes.push(`${label}: ${formatNameList(names, Infinity)}`);
+    if (names.length > 0) notes.push(`${label}: ${allNames(names)}`);
   };
   note("Already on", [...toolNames(unchanged, true), ...patternIds(unchanged, true)]);
   note("Already off", [...toolNames(unchanged, false), ...patternIds(unchanged, false)]);

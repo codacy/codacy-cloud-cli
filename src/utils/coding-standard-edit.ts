@@ -8,7 +8,9 @@ import type { ConfiguredParameter } from "../api/client/models/ConfiguredParamet
 import type { ConfiguredPattern } from "../api/client/models/ConfiguredPattern";
 import type { Tool } from "../api/client/models/Tool";
 import {
+  allNames,
   draftsOf,
+  fetchStandardPatterns,
   fetchStandardRepositories,
   fetchStandards,
   refuseDraft,
@@ -16,7 +18,6 @@ import {
 } from "./coding-standards";
 import { errorReason } from "./error";
 import { ToolCatalog } from "./ignore-rules";
-import { fetchAllPages } from "./pagination";
 import { mapWithConcurrency } from "./repo-tree";
 import { sanitizeText } from "./sanitize";
 
@@ -56,6 +57,8 @@ export interface Edits {
 
 export interface EditPlan {
   standard: CodingStandard;
+  /** On or off, for every tool the standard has an entry for. */
+  current: Map<string, boolean>;
   changes: Edits;
   unchanged: Edits;
   /** Linked now, and still linked after the edit. */
@@ -81,9 +84,10 @@ export async function planEdit(
 
   // First, because it tells members that they need Write.
   const current = await fetchToolStates(provider, organization, standard.id);
-  const catalog = new Map((await new ToolCatalog().all()).map((t) => [t.uuid, t]));
+  const resolver = new ToolCatalog();
+  const catalog = new Map((await resolver.all()).map((t) => [t.uuid, t]));
 
-  const tools = await planTools(standard, current, catalog, request);
+  const tools = await planTools(standard, current, resolver, catalog, request);
   const patterns = await planPatterns(
     provider,
     organization,
@@ -95,6 +99,7 @@ export async function planEdit(
   );
   const plan: EditPlan = {
     standard,
+    current,
     changes: { tools: tools.changes, patterns: patterns.changes },
     unchanged: { tools: tools.unchanged, patterns: patterns.unchanged },
     repositories: [],
@@ -124,8 +129,6 @@ export async function planEdit(
 export const isEmptyEdit = ({ tools, patterns }: Edits): boolean =>
   tools.length + patterns.length === 0;
 
-const list = (names: string[]): string => names.map((n) => sanitizeText(n)).join(", ");
-
 /** Codacy adds to a draft every tool that supports one of its languages. */
 const supports = (tool: Tool, standard: CodingStandard): boolean =>
   tool.languages.some((l) => standard.languages.includes(l));
@@ -147,11 +150,10 @@ async function fetchToolStates(
 async function planTools(
   standard: CodingStandard,
   current: Map<string, boolean>,
+  resolver: ToolCatalog,
   catalog: Map<string, Tool>,
   request: EditRequest,
 ): Promise<{ changes: ToolChange[]; unchanged: ToolChange[] }> {
-  // The catalog is already here, so this makes no more requests.
-  const resolver = new ToolCatalog(Promise.resolve([...catalog.values()]));
   const resolve = async (inputs: string[]) => [
     ...new Set((await resolver.resolve(inputs)).map((uuid) => uuid.toLowerCase())),
   ];
@@ -162,11 +164,11 @@ async function planTools(
   // A UUID passes through `resolve` unchecked, so a typo is caught here.
   const unknown = [...enable, ...disable].filter((u) => !catalog.has(u) && !current.has(u));
   if (unknown.length > 0) {
-    throw new Error(`${pluralize("Tool", unknown.length)} not found: ${list(unknown)}.`);
+    throw new Error(`${pluralize("Tool", unknown.length)} not found: ${allNames(unknown)}.`);
   }
   const inBoth = enable.filter((u) => disable.includes(u));
   if (inBoth.length > 0) {
-    throw new Error(`--enable-tool and --disable-tool both name ${list(inBoth.map(nameOf))}.`);
+    throw new Error(`--enable-tool and --disable-tool both name ${allNames(inBoth.map(nameOf))}.`);
   }
   // Codacy ignores a tool that isn't in the draft, without an error.
   const unsupported = enable.filter((uuid) => {
@@ -175,7 +177,7 @@ async function planTools(
   });
   if (unsupported.length > 0) {
     throw new Error(
-      `${list(unsupported.map(nameOf))} ${unsupported.length === 1 ? "doesn't" : "don't"} support any language of ${sanitizeText(standard.name)}.`,
+      `${allNames(unsupported.map(nameOf))} ${unsupported.length === 1 ? "doesn't" : "don't"} support any language of ${sanitizeText(standard.name)}.`,
     );
   }
 
@@ -202,7 +204,7 @@ async function planPatterns(
   const disable = [...new Set(request.disablePatterns)];
   const inBoth = enable.filter((id) => disable.includes(id));
   if (inBoth.length > 0) {
-    throw new Error(`--enable-pattern and --disable-pattern both name ${list(inBoth)}.`);
+    throw new Error(`--enable-pattern and --disable-pattern both name ${allNames(inBoth)}.`);
   }
 
   const found = await findPatterns(
@@ -231,7 +233,7 @@ async function planPatterns(
   const offTools = [...new Set(needsTool.filter((p) => !isOn(p.toolUuid)).map((p) => p.tool))];
   if (offTools.length > 0) {
     throw new Error(
-      `The patterns of ${list(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. Add --enable-tool to change them.`,
+      `The patterns of ${allNames(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. Add --enable-tool to change them.`,
     );
   }
   return { changes, unchanged: plans.flatMap((p) => p.unchanged ?? []) };
@@ -302,7 +304,7 @@ async function findPatterns(
   const missing = ids.filter((id) => !found.has(id));
   if (missing.length > 0) {
     throw new Error(
-      `${pluralize("Pattern", missing.length)} not found in ${sanitizeText(standard.name)}: ${list(missing)}. Pattern IDs are case-sensitive. Run 'codacy standard --help' to see how to find them.`,
+      `${pluralize("Pattern", missing.length)} not found in ${sanitizeText(standard.name)}: ${allNames(missing)}. Pattern IDs are case-sensitive. Run 'codacy standard --help' to see how to find them.`,
     );
   }
   return ids.flatMap((id) => found.get(id) ?? []);
@@ -327,25 +329,7 @@ async function findPattern(
   toolUuid: string,
   id: string,
 ): Promise<ConfiguredPattern | undefined> {
-  const patterns = await fetchAllPages((cursor) =>
-    CodingStandardsService.listCodingStandardPatterns(
-      provider,
-      organization,
-      standardId,
-      toolUuid,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      id,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      cursor,
-      100,
-    ),
-  );
+  const patterns = await fetchStandardPatterns(provider, organization, standardId, toolUuid, { search: id });
   return patterns.find((p) => p.patternDefinition.id === id);
 }
 
@@ -380,9 +364,9 @@ function splitParameters(
   const known = patternDefinition.parameters.map((p) => p.name);
   const unknown = requested.filter((p) => !known.includes(p.name));
   if (unknown.length > 0) {
-    const has = known.length > 0 ? `Its parameters are: ${list(known)}.` : "It has no parameters.";
+    const has = known.length > 0 ? `Its parameters are: ${allNames(known)}.` : "It has no parameters.";
     throw new Error(
-      `${sanitizeText(patternDefinition.id)} has no parameter named ${list(unknown.map((p) => p.name))}. ${has}`,
+      `${sanitizeText(patternDefinition.id)} has no parameter named ${allNames(unknown.map((p) => p.name))}. ${has}`,
     );
   }
   const isSet = (p: ConfiguredParameter) =>
@@ -489,14 +473,13 @@ async function changeDraft(
   provider: string,
   organization: string,
   draftId: number,
-  { standard, changes }: EditPlan,
+  { standard, current, changes }: EditPlan,
 ): Promise<Map<string, boolean>> {
   const inDraft = await fetchToolStates(provider, organization, draftId);
   const tools = new Map(changes.tools.map((t) => [t.uuid, t.enabled]));
   if (!standard.complianceType) {
-    const inLive = await fetchToolStates(provider, organization, standard.id);
     for (const [uuid, isOn] of inDraft) {
-      if (isOn && !inLive.has(uuid) && !tools.has(uuid)) tools.set(uuid, false);
+      if (isOn && !current.has(uuid) && !tools.has(uuid)) tools.set(uuid, false);
     }
   }
 
@@ -547,7 +530,7 @@ async function checkDraft(
     if (!isSaved) wrong.push(change.id);
   });
   if (wrong.length > 0) {
-    throw new Error(`Codacy didn't save the changes to ${list(wrong)}.`);
+    throw new Error(`Codacy didn't save the changes to ${allNames(wrong)}.`);
   }
 
   // Codacy copies the links when it makes the draft. Someone can change the live
@@ -556,13 +539,13 @@ async function checkDraft(
   const lost = inLive.filter((r) => !inDraft.includes(r) && !unlinkedRepositories.includes(r));
   if (lost.length > 0) {
     throw new Error(
-      `The update would also unlink ${pluralize("repository", lost.length, true)} from ${name}: ${list(lost)}.`,
+      `The update would also unlink ${pluralize("repository", lost.length, true)} from ${name}: ${allNames(lost)}.`,
     );
   }
   const back = inDraft.filter((r) => !inLive.includes(r));
   if (back.length > 0) {
     throw new Error(
-      `The update would link ${pluralize("repository", back.length, true)} to ${name} again: ${list(back)}.`,
+      `The update would link ${pluralize("repository", back.length, true)} to ${name} again: ${allNames(back)}.`,
     );
   }
 }
