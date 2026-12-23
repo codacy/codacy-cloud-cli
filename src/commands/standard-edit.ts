@@ -130,19 +130,7 @@ function printEdit(
   note("Already on", [...toolNames(unchanged, true), ...patternIds(unchanged, true)]);
   note("Already off", [...toolNames(unchanged, false), ...patternIds(unchanged, false)]);
   note("Already set", unchanged.patterns.flatMap(parameterNames));
-  if (plan.addedTools.length > 0) {
-    notes.push("Codacy turns on the default tools of the languages you add.");
-  }
-  if (plan.removedTools.length > 0) {
-    notes.push("Codacy removes tools that support none of the coding standard's languages. Their settings are lost.");
-  }
-  if (plan.unlinkedRepositories.length > 0) {
-    notes.push("Codacy unlinks repositories that have none of the coding standard's languages.");
-  }
-  note("New tools that stay off", plan.keptOff.map((t) => t.name));
-  if (standard.complianceType && !isEmptyEdit(changes)) {
-    notes.push("Codacy decides what is on in this coding standard. An update can also turn on its newest patterns.");
-  }
+  notes.push(...automaticChanges(plan));
   if (notes.length > 0) print(ansis.dim(`${notes.join("\n")}\n`));
 
   // Publishing deletes them, and someone may still need them.
@@ -154,6 +142,23 @@ function printEdit(
       ),
     );
   }
+}
+
+/** What Codacy does by itself in this update. */
+function automaticChanges({ standard, changes, addedTools, removedTools, unlinkedRepositories, keptOff }: EditPlan): string[] {
+  return [
+    ...(addedTools.length > 0 ? ["Codacy turns on the default tools of the languages you add."] : []),
+    ...(removedTools.length > 0
+      ? ["Codacy removes tools that support none of the coding standard's languages. Their settings are lost."]
+      : []),
+    ...(unlinkedRepositories.length > 0
+      ? ["Codacy unlinks repositories that have none of the coding standard's languages."]
+      : []),
+    ...(keptOff.length > 0 ? [`New tools that stay off: ${allNames(keptOff.map((t) => t.name))}`] : []),
+    ...(standard.complianceType && !isEmptyEdit(changes)
+      ? ["Codacy decides what is on in this coding standard. An update can also turn on its newest patterns."]
+      : []),
+  ];
 }
 
 const toolNames = ({ tools }: Edits, enabled: boolean): string[] =>
