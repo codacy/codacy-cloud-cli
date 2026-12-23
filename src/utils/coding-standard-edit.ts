@@ -14,6 +14,7 @@ import {
   fetchStandardRepositories,
   fetchStandards,
   refuseDraft,
+  refuseInBoth,
   resolveStandard,
 } from "./coding-standards";
 import { errorReason } from "./error";
@@ -26,13 +27,14 @@ import { sanitizeText } from "./sanitize";
 
 const CONCURRENCY = 10;
 
+/** The names are the command's options. */
 export interface EditRequest {
-  enableTools: string[];
-  disableTools: string[];
-  enablePatterns: string[];
-  disablePatterns: string[];
+  enableTools?: string[];
+  disableTools?: string[];
+  enablePatterns?: string[];
+  disablePatterns?: string[];
   /** For the only pattern in `enablePatterns`. */
-  parameters: ConfiguredParameter[];
+  parameter?: ConfiguredParameter[];
 }
 
 export interface ToolChange {
@@ -154,7 +156,7 @@ async function planTools(
   catalog: Map<string, Tool>,
   request: EditRequest,
 ): Promise<{ changes: ToolChange[]; unchanged: ToolChange[] }> {
-  const resolve = async (inputs: string[]) => [
+  const resolve = async (inputs: string[] = []) => [
     ...new Set((await resolver.resolve(inputs)).map((uuid) => uuid.toLowerCase())),
   ];
   const enable = await resolve(request.enableTools);
@@ -166,10 +168,7 @@ async function planTools(
   if (unknown.length > 0) {
     throw new Error(`${pluralize("Tool", unknown.length)} not found: ${allNames(unknown)}.`);
   }
-  const inBoth = enable.filter((u) => disable.includes(u));
-  if (inBoth.length > 0) {
-    throw new Error(`--enable-tool and --disable-tool both name ${allNames(inBoth.map(nameOf))}.`);
-  }
+  refuseInBoth("--enable-tools and --disable-tools", enable, disable, nameOf);
   // Codacy ignores a tool that isn't in the draft, without an error.
   const unsupported = enable.filter((uuid) => {
     const tool = catalog.get(uuid);
@@ -202,10 +201,7 @@ async function planPatterns(
 ): Promise<{ changes: PatternChange[]; unchanged: PatternChange[] }> {
   const enable = [...new Set(request.enablePatterns)];
   const disable = [...new Set(request.disablePatterns)];
-  const inBoth = enable.filter((id) => disable.includes(id));
-  if (inBoth.length > 0) {
-    throw new Error(`--enable-pattern and --disable-pattern both name ${allNames(inBoth)}.`);
-  }
+  refuseInBoth("--enable-patterns and --disable-patterns", enable, disable);
 
   const found = await findPatterns(
     provider,
@@ -220,7 +216,7 @@ async function planPatterns(
       { id, toolUuid, tool: catalog.get(toolUuid)?.name ?? toolUuid },
       pattern,
       enable.includes(id),
-      enable.includes(id) ? request.parameters : [],
+      enable.includes(id) ? (request.parameter ?? []) : [],
     ),
   );
   const changes = plans.flatMap((p) => p.change ?? []);
@@ -233,7 +229,7 @@ async function planPatterns(
   const offTools = [...new Set(needsTool.filter((p) => !isOn(p.toolUuid)).map((p) => p.tool))];
   if (offTools.length > 0) {
     throw new Error(
-      `The patterns of ${allNames(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. Add --enable-tool to change them.`,
+      `The patterns of ${allNames(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. To change them, turn on the ${pluralize("tool", offTools.length)} with --enable-tools.`,
     );
   }
   return { changes, unchanged: plans.flatMap((p) => p.unchanged ?? []) };
@@ -304,7 +300,7 @@ async function findPatterns(
   const missing = ids.filter((id) => !found.has(id));
   if (missing.length > 0) {
     throw new Error(
-      `${pluralize("Pattern", missing.length)} not found in ${sanitizeText(standard.name)}: ${allNames(missing)}. Pattern IDs are case-sensitive. Run 'codacy standard --help' to see how to find them.`,
+      `${pluralize("Pattern", missing.length)} not found in ${sanitizeText(standard.name)}: ${allNames(missing)}. Pattern IDs are case-sensitive, and the tool has to support a language of the coding standard. Run 'codacy standard --help' to see how to find them.`,
     );
   }
   return ids.flatMap((id) => found.get(id) ?? []);
@@ -425,21 +421,30 @@ export async function applyEdit(
     const tools = await changeDraft(provider, organization, draftId, plan);
     await checkDraft(provider, organization, draftId, plan, tools);
   } catch (err) {
-    throw await afterDiscarding(provider, organization, draftId, standard, err);
+    throw await afterDiscarding(provider, organization, draftId, err);
   }
+  await publishDraft(provider, organization, draftId, standard.name);
+  return draftId;
+}
 
+/** After an error the publish can still have worked. The draft is then live. */
+async function publishDraft(
+  provider: string,
+  organization: string,
+  draftId: number,
+  name: string,
+): Promise<void> {
   try {
     await CodingStandardsService.promoteDraftCodingStandard(provider, organization, draftId);
   } catch (err) {
-    // The publish can still have worked, and the draft is then the live standard.
-    if (isRefusal(err)) {
-      throw await afterDiscarding(provider, organization, draftId, standard, err);
-    }
+    const isLive = await CodingStandardsService.getCodingStandard(provider, organization, draftId)
+      .then(({ data }) => !data.isDraft, () => false);
+    if (isLive) return;
+    if (isRefusal(err)) throw await afterDiscarding(provider, organization, draftId, err);
     throw new Error(
-      `Codacy didn't confirm the update of ${sanitizeText(standard.name)}: ${sanitizeText(errorReason(err))}. Run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${draftId}' to check it. If it still says Draft, nothing was changed.`,
+      `Codacy didn't confirm that it published ${sanitizeText(name)}: ${reasonOf(err)}. Run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${draftId}' to check it. If it still says Draft, nothing was changed.`,
     );
   }
-  return draftId;
 }
 
 /** Only a 4xx says that Codacy refused. After a timeout or a 5xx, it can still have worked. */
@@ -461,9 +466,16 @@ async function createDraft(
     );
     return data.id;
   } catch (err) {
+    const list = `codacy standards ${sanitizeText(provider)} ${sanitizeText(organization)}`;
+    // Codacy only says that the name is in use, but the user didn't choose one.
+    if (err instanceof ApiError && err.status === 409) {
+      throw new Error(
+        `Nothing was changed. Someone else just updated ${sanitizeText(name)}, or another coding standard has the same name. Run '${list}' to check.`,
+      );
+    }
     if (isRefusal(err)) throw err;
     throw new Error(
-      `${reasonOf(err)}. ${sanitizeText(name)} wasn't changed, but Codacy may have left a draft of it. Run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${id}' to see its drafts.`,
+      `${reasonOf(err)}. ${sanitizeText(name)} wasn't changed, but Codacy may have left a draft of it. Run '${list} --drafts' to check.`,
     );
   }
 }
@@ -535,17 +547,13 @@ async function checkDraft(
 
   // Codacy copies the links when it makes the draft. Someone can change the live
   // ones after that, and publishing would undo it. The plan didn't show these.
-  const name = sanitizeText(standard.name);
-  const lost = inLive.filter((r) => !inDraft.includes(r) && !unlinkedRepositories.includes(r));
-  if (lost.length > 0) {
+  const moved = [
+    ...inLive.filter((r) => !inDraft.includes(r) && !unlinkedRepositories.includes(r)),
+    ...inDraft.filter((r) => !inLive.includes(r)),
+  ];
+  if (moved.length > 0) {
     throw new Error(
-      `The update would also unlink ${pluralize("repository", lost.length, true)} from ${name}: ${allNames(lost)}.`,
-    );
-  }
-  const back = inDraft.filter((r) => !inLive.includes(r));
-  if (back.length > 0) {
-    throw new Error(
-      `The update would link ${pluralize("repository", back.length, true)} to ${name} again: ${allNames(back)}.`,
+      `The update would also change which repositories use ${sanitizeText(standard.name)}: ${allNames(moved)}.`,
     );
   }
 }
@@ -557,7 +565,6 @@ async function afterDiscarding(
   provider: string,
   organization: string,
   draftId: number,
-  standard: CodingStandard,
   cause: unknown,
 ): Promise<Error> {
   const reason = reasonOf(cause);
@@ -573,11 +580,11 @@ async function afterDiscarding(
     // Publishing another draft of the same standard deletes this one.
     if (err instanceof ApiError && err.status === 404) {
       return new Error(
-        `Your changes weren't saved. The draft was deleted before it was published, probably because someone else updated ${sanitizeText(standard.name)}. Run the command again.`,
+        "Nothing was changed. Someone else deleted the draft, or published another one of the same coding standard. Run the command again.",
       );
     }
     return new Error(
-      `${reason}. The coding standard wasn't changed, but the draft with ID ${draftId} couldn't be deleted.`,
+      `${reason}. Nothing was changed, but the draft with ID ${draftId} couldn't be deleted.`,
     );
   }
 }

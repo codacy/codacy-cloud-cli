@@ -33,10 +33,12 @@ import {
   formatNameList,
   printStandardHeader,
   refuseDraft,
+  refuseInBoth,
   resolveStandard,
   standardJson,
   withCount,
 } from "../utils/coding-standards";
+import type { EditRequest } from "../utils/coding-standard-edit";
 import { editStandard } from "./standard-edit";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
 import { OrganizationService } from "../api/client/services/OrganizationService";
@@ -47,13 +49,8 @@ import type { CodingStandard } from "../api/client/models/CodingStandard";
 // Cap on concurrent repository lookups, one per name given.
 const LOOKUP_CONCURRENCY = 10;
 
-interface Options {
+interface Options extends EditRequest {
   tool?: string;
-  enableTool?: string[];
-  disableTool?: string[];
-  enablePattern?: string[];
-  disablePattern?: string[];
-  parameter?: ConfiguredParameter[];
   linkRepos?: string[];
   unlinkRepos?: string[];
   setDefault?: boolean;
@@ -82,13 +79,13 @@ export function registerStandardCommand(program: Command) {
     .argument("<organization>", "organization name")
     .argument("<standard>", "coding standard name or ID")
     .option("-t, --tool <tool>", "list the patterns this tool has enabled in the coding standard (tool name or UUID)")
-    .option("-e, --enable-tool <tools>", "turn on these tools (comma-separated names or UUIDs)", listOption("tool"))
-    .option("-d, --disable-tool <tools>", "turn off these tools (comma-separated names or UUIDs)", listOption("tool"))
-    .option("-E, --enable-pattern <patterns>", "turn on these patterns (comma-separated IDs)", listOption("pattern"))
-    .option("-D, --disable-pattern <patterns>", "turn off these patterns (comma-separated IDs)", listOption("pattern"))
+    .option("-e, --enable-tools <tools>", "turn on these tools (comma-separated names or UUIDs)", listOption("tool"))
+    .option("-d, --disable-tools <tools>", "turn off these tools (comma-separated names or UUIDs)", listOption("tool"))
+    .option("-E, --enable-patterns <patterns>", "turn on these patterns (comma-separated IDs)", listOption("pattern"))
+    .option("-D, --disable-patterns <patterns>", "turn off these patterns (comma-separated IDs)", listOption("pattern"))
     .option(
       "-p, --parameter <name=value>",
-      "set a parameter of the pattern in --enable-pattern (repeatable)",
+      "set a parameter of the pattern in --enable-patterns (repeatable)",
       (value: string, previous: ConfiguredParameter[] = []) => [...previous, parseNameValue(value)],
     )
     .option("-L, --link-repos <repositories>", "link these repositories to the coding standard (comma-separated names)", listOption("repository"))
@@ -106,8 +103,8 @@ Examples:
   $ codacy standard gh my-org 12345
   $ codacy standard gh my-org "Backend" --tool bandit
   $ codacy standard gh my-org "Backend" --output json
-  $ codacy standard gh my-org "Backend" --disable-tool pylint --enable-pattern Bandit_B101 --dry-run
-  $ codacy standard gh my-org "Backend" --enable-pattern Lizard_nloc-medium --parameter threshold=80
+  $ codacy standard gh my-org "Backend" --disable-tools pylint --enable-patterns Bandit_B101 --dry-run
+  $ codacy standard gh my-org "Backend" --enable-patterns Lizard_nloc-medium --parameter threshold=80
   $ codacy standard gh my-org "Backend" --link-repos api,billing --dry-run
   $ codacy standard gh my-org "Backend" --link-repos api --unlink-repos web
   $ codacy standard gh my-org "Backend" --set-default -y
@@ -148,11 +145,11 @@ const isUpdate = (o: Options): boolean =>
   Boolean(o.linkRepos || o.unlinkRepos || o.setDefault || o.unsetDefault);
 
 const isEdit = (o: Options): boolean =>
-  Boolean(o.enableTool || o.disableTool || o.enablePattern || o.disablePattern);
+  Boolean(o.enableTools || o.disableTools || o.enablePatterns || o.disablePatterns);
 
 function rejectIncoherentEdit(o: Options): void {
-  if (o.parameter && new Set(o.enablePattern).size !== 1) {
-    throw new Error("--parameter needs --enable-pattern with one pattern. A pattern that is already on stays on.");
+  if (o.parameter && new Set(o.enablePatterns).size !== 1) {
+    throw new Error("--parameter needs --enable-patterns with one pattern. A pattern that is already on stays on.");
   }
   const names = (o.parameter ?? []).map((p) => p.name);
   const repeated = names.find((name, i) => names.indexOf(name) !== i);
@@ -176,7 +173,7 @@ function rejectIncoherentOptions(o: Options): void {
   }
   if (!changes && (o.dryRun || o.skipConfirmation)) {
     throw new Error(
-      `${o.dryRun ? "--dry-run" : "--skip-confirmation"} only applies to a change, such as --enable-tool or --link-repos.`,
+      `${o.dryRun ? "--dry-run" : "--skip-confirmation"} only applies to a change, such as --enable-tools or --link-repos.`,
     );
   }
 }
@@ -433,12 +430,7 @@ async function planUpdate(
     resolveRepositories(provider, organization, linkRequested),
     resolveRepositories(provider, organization, unlinkRequested),
   ]);
-  const inBoth = link.filter((r) => unlink.includes(r));
-  if (inBoth.length > 0) {
-    throw new Error(
-      `--link-repos and --unlink-repos both name ${allNames(inBoth)}.`,
-    );
-  }
+  refuseInBoth("--link-repos and --unlink-repos", link, unlink);
 
   const linked = new Set(linkedNow);
   const isDefault = options.setDefault

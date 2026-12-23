@@ -22,13 +22,14 @@ repository-token whitelist, so both commands call `resolveAccountAuth`.
 | `listCodingStandardRepositories` | `standard` (every page) |
 | `listCodingStandardPatterns` | `standard --tool` (every page, `enabled=true`) |
 | `listTools` | `standard`, for tool names. In an edit also for languages, prefixes and what is on by default |
-| `listOrganizationRepositories` | `standard --link-repos` / `--unlink-repos`, with `filter=AllSynced`, one search per name (10 at a time) |
+| `listOrganizationRepositories` | `standard --link-repos` / `--unlink-repos`, with `filter=AllSynced`, one search per name (10 at a time). An edit: with the languages of the standard, until every linked repository is found |
 | `applyCodingStandardToRepositories` | `standard --link-repos` / `--unlink-repos`, one request for both lists |
 | `setDefaultCodingStandard` | `standard --set-default` / `--unset-default` |
+| `getPattern` | an edit, for a pattern that is newer than the standard |
 | `createCodingStandard` | an edit, with `sourceCodingStandard`: copies the standard to a draft |
 | `updateCodingStandardToolConfiguration` | an edit, once per changed tool. Drafts only |
 | `promoteDraftCodingStandard` | an edit: publishes the draft |
-| `getCodingStandard`, `deleteCodingStandard` | an edit that failed: deletes its draft |
+| `getCodingStandard`, `deleteCodingStandard` | an edit that failed: checks if the draft is live, and deletes it if not |
 
 ## `standards <provider> <organization>` (alias `stds`)
 
@@ -61,11 +62,11 @@ organization, 8 of 10 standards had equal numbers and two old ones differed
 | Option | Description |
 |---|---|
 | `-t, --tool <tool>` | list the patterns this tool has enabled (tool name or UUID) |
-| `-e, --enable-tool <tools>` | turn on these tools (comma-separated names or UUIDs, repeatable) |
-| `-d, --disable-tool <tools>` | turn off these tools |
-| `-E, --enable-pattern <patterns>` | turn on these patterns (comma-separated IDs, repeatable) |
-| `-D, --disable-pattern <patterns>` | turn off these patterns |
-| `-p, --parameter <name=value>` | set a parameter of the one pattern in `--enable-pattern` (repeatable) |
+| `-e, --enable-tools <tools>` | turn on these tools (comma-separated names or UUIDs, repeatable) |
+| `-d, --disable-tools <tools>` | turn off these tools |
+| `-E, --enable-patterns <patterns>` | turn on these patterns (comma-separated IDs, repeatable) |
+| `-D, --disable-patterns <patterns>` | turn off these patterns |
+| `-p, --parameter <name=value>` | set a parameter of the one pattern in `--enable-patterns` (repeatable) |
 | `-L, --link-repos <repositories>` | link these repositories (comma-separated names, repeatable) |
 | `-K, --unlink-repos <repositories>` | unlink these repositories (comma-separated names, repeatable) |
 | `-S, --set-default` | apply the standard to repositories added from now on |
@@ -167,7 +168,7 @@ the "not found" error points to the help.
 **Someone else can change the standard during the edit.** Codacy copies the links
 when it makes the draft, and publishing doesn't merge later ones. `checkDraft`
 compares the draft with the live standard just before the publish, and stops if a
-repository would be unlinked or linked again. The app doesn't check this. A change
+repository would be unlinked or linked again without the preview showing it. The app doesn't check this. A change
 in the moment between the check and the publish is still lost: only the API can
 prevent that.
 
@@ -186,10 +187,12 @@ is on. The request must leave out every `enabled` field, or the API answers 500.
 
 | When | What happens |
 |---|---|
+| Making the draft answers 409 | The name is in use: someone else just published an update, or two live standards share the name. The error says both |
 | Making the draft answers 5xx, or nothing | Codacy may have left a draft. The error says how to check |
 | Before the publish | The draft is deleted. The live standard wasn't touched |
-| The publish answers 4xx | The same, after checking that the draft is still a draft |
-| The publish answers 5xx, or nothing | Nothing is deleted. The publish can still have worked, and the draft is then the live standard. The error says how to check |
+| The publish answers with an error, or nothing | The standard is read again. If it is live, the publish worked and the command succeeds |
+| It is still a draft after a 4xx | The draft is deleted |
+| It is still a draft after a 5xx or nothing, or it can't be read | Nothing is deleted, because the publish can still be running. The error says how to check |
 | The draft is gone (404) | Someone else published another draft of the same standard, which deletes this one. The error says to run the command again |
 
 ### Finding a standard
@@ -221,7 +224,7 @@ Names matter because an edited standard gets a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (55) +
+`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (59) +
 `coding-standards.test.ts` (11) + 4 refusal cases in
-`repository-token-refusals.test.ts` = 134. `standard-edit.test.ts` runs against a
+`repository-token-refusals.test.ts` = 138. `standard-edit.test.ts` runs against a
 fake that keeps state and copies what Codacy does by itself in a draft.
