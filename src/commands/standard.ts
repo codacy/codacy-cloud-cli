@@ -52,7 +52,6 @@ interface Options {
   enablePattern?: string[];
   disablePattern?: string[];
   parameter?: ConfiguredParameter[];
-  discardDrafts?: boolean;
   linkRepos?: string[];
   unlinkRepos?: string[];
   setDefault?: boolean;
@@ -90,7 +89,6 @@ export function registerStandardCommand(program: Command) {
       "set a parameter of the pattern in --enable-pattern (repeatable)",
       (value: string, previous: ConfiguredParameter[] = []) => [...previous, parseNameValue(value)],
     )
-    .option("-X, --discard-drafts", "edit the coding standard even if that deletes its open drafts")
     .option("-L, --link-repos <repositories>", "link these repositories to the coding standard (comma-separated names)", listOption("repository"))
     .option("-K, --unlink-repos <repositories>", "unlink these repositories from the coding standard (comma-separated names)", listOption("repository"))
     .option("-S, --set-default", "apply the coding standard to repositories added from now on")
@@ -148,9 +146,6 @@ const isEdit = (o: Options): boolean =>
 function rejectIncoherentEdit(o: Options): void {
   if (o.parameter && new Set(o.enablePattern).size !== 1) {
     throw new Error("--parameter needs --enable-pattern with one pattern. A pattern that is already on stays on.");
-  }
-  if (o.discardDrafts && !isEdit(o)) {
-    throw new Error("--discard-drafts only applies to changes to tools and patterns.");
   }
   // An edit publishes a new version with a new ID. The other changes don't.
   if (isEdit(o) && isUpdate(o)) {

@@ -27,7 +27,6 @@ interface EditOptions {
   enablePattern?: string[];
   disablePattern?: string[];
   parameter?: ConfiguredParameter[];
-  discardDrafts?: boolean;
   dryRun?: boolean;
   skipConfirmation?: boolean;
 }
@@ -52,9 +51,6 @@ export async function editStandard(
   const dryRun = Boolean(options.dryRun);
   const isEmpty = isEmptyEdit(changes);
   const name = sanitizeText(standard.name);
-  const blockedByDrafts =
-    !isEmpty && plan.draftIds.length > 0 && !options.discardDrafts;
-  if (blockedByDrafts && !dryRun) throw new Error(draftsNotice(plan));
 
   const report = (extra: object = {}) =>
     printJson({
@@ -76,7 +72,7 @@ export async function editStandard(
     skipConfirmation: Boolean(options.skipConfirmation),
     isEmpty,
     question: `Update ${name}: ${summarize(changes)}?`,
-    print: (print) => printEdit(plan, blockedByDrafts, print),
+    print: (print) => printEdit(plan, print),
     report,
   });
   if (!confirmed) return;
@@ -95,18 +91,8 @@ export async function editStandard(
   console.log(ansis.dim("Repositories use the changes from their next analysis."));
 }
 
-/** Publishing deletes a standard's other drafts, and someone may still need them. */
-function draftsNotice({ standard, draftIds }: EditPlan): string {
-  const one = draftIds.length === 1;
-  return (
-    `${sanitizeText(standard.name)} has ${pluralize("open draft", draftIds.length, true)} (${one ? "ID" : "IDs"} ${draftIds.join(", ")}). ` +
-    `This update can delete ${one ? "it" : "them"}. Add --discard-drafts to continue.`
-  );
-}
-
 function printEdit(
   plan: EditPlan,
-  blockedByDrafts: boolean,
   print: (text: string) => void,
 ): void {
   const { standard, changes, unchanged } = plan;
@@ -144,9 +130,14 @@ function printEdit(
   }
   if (notes.length > 0) print(ansis.dim(`${notes.join("\n")}\n`));
 
-  if (blockedByDrafts) print(ansis.yellow(`${draftsNotice(plan)}\n`));
-  else if (!isEmptyEdit(changes) && plan.draftIds.length > 0) {
-    print(ansis.yellow(`This update can delete ${pluralize("open draft", plan.draftIds.length, true)}: ${plan.draftIds.join(", ")}\n`));
+  // Publishing deletes them, and someone may still need them.
+  const drafts = plan.draftIds.length;
+  if (drafts > 0 && !isEmptyEdit(changes)) {
+    print(
+      ansis.yellow(
+        `${sanitizeText(standard.name)} has ${pluralize("open draft", drafts, true)} (${drafts === 1 ? "ID" : "IDs"} ${plan.draftIds.join(", ")}). This update can delete ${drafts === 1 ? "it" : "them"}.\n`,
+      ),
+    );
   }
 }
 

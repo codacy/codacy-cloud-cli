@@ -66,7 +66,6 @@ organization, 8 of 10 standards had equal numbers and two old ones differed
 | `-E, --enable-pattern <patterns>` | turn on these patterns (comma-separated IDs, repeatable) |
 | `-D, --disable-pattern <patterns>` | turn off these patterns |
 | `-p, --parameter <name=value>` | set a parameter of the one pattern in `--enable-pattern` (repeatable) |
-| `-X, --discard-drafts` | edit even if that deletes the standard's open drafts |
 | `-L, --link-repos <repositories>` | link these repositories (comma-separated names, repeatable) |
 | `-K, --unlink-repos <repositories>` | unlink these repositories (comma-separated names, repeatable) |
 | `-S, --set-default` | apply the standard to repositories added from now on |
@@ -157,10 +156,11 @@ The user doesn't have to name the tool of a pattern. Pattern IDs are unique acro
 tools (25,713 checked), and most start with the tool's `prefix`. Tools without a
 prefix are searched one by one.
 
-**Open drafts stop the edit**, because publishing deletes every draft made from the
-same standard, also other people's. `--discard-drafts` continues. The API doesn't
-say which standard a draft came from, so this goes by name: a renamed draft is
-missed, and an unrelated draft with the same name also stops the edit.
+**Open drafts get a warning before the question.** Publishing deletes every draft
+made from the same standard, also other people's. The app doesn't mention this. The
+API doesn't say which standard a draft came from, so the warning goes by name: a
+renamed draft is missed, and an unrelated draft with the same name is counted. With
+`-y` the warning is printed and the edit continues. JSON has the IDs in `draftIds`.
 
 **A compliance standard (the AI policy) only takes parameters.** Codacy decides what
 is on. The request must leave out every `enabled` field, or the API answers 500.
@@ -202,7 +202,7 @@ Names matter because an edited standard gets a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (43) +
+`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (42) +
 `coding-standards.test.ts` (11) + 4 refusal cases in
-`repository-token-refusals.test.ts` = 122. `standard-edit.test.ts` runs against a
+`repository-token-refusals.test.ts` = 121. `standard-edit.test.ts` runs against a
 fake that keeps state and copies what Codacy does by itself in a draft.

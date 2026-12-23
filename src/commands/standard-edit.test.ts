@@ -339,28 +339,35 @@ describe("standard command: editing tools and patterns", () => {
       standards.push({ ...structuredClone(get(10)), id: 11, isDraft: true, source: 10 });
     });
 
-    it("stops when the update can delete one", async () => {
-      expect(await fails("--disable-tool", "pylint", "-y")).toContain(
-        "Backend has 1 open draft (ID 11). This update can delete it. Add --discard-drafts to continue.",
-      );
-      nothingWritten();
-    });
+    const warning = "Backend has 1 open draft (ID 11). This update can delete it.";
 
-    it("shows the plan and the reason in a dry run", async () => {
-      const output = await run("--disable-tool", "pylint", "--dry-run");
-      expect(output).toMatch(/Turn off tools\s+1: Pylint/);
-      expect(output).toContain("Add --discard-drafts to continue.");
-      nothingWritten();
-    });
-
-    it("continues with --discard-drafts", async () => {
-      const output = await run("--disable-tool", "pylint", "--discard-drafts", "-y");
-      expect(output).toContain("This update can delete 1 open draft: 11");
+    it("warns before the question, and continues after a yes", async () => {
+      vi.mocked(confirmAction).mockImplementation(async () => {
+        expect(consoleOutput()).toContain(warning);
+        return true;
+      });
+      await run("--disable-tool", "pylint");
+      expect(vi.mocked(confirmAction)).toHaveBeenCalledOnce();
       expect(standards.map((s) => s.id)).toEqual([20]);
     });
 
+    it("keeps the draft after a no", async () => {
+      vi.mocked(confirmAction).mockResolvedValue(false);
+      await run("--disable-tool", "pylint");
+      expect(standards.map((s) => s.id)).toEqual([10, 11]);
+      nothingWritten();
+    });
+
+    it("warns in a dry run and with -y too", async () => {
+      expect(await run("--disable-tool", "pylint", "--dry-run")).toContain(warning);
+      nothingWritten();
+      expect(await run("--disable-tool", "pylint", "-y")).toContain(warning);
+    });
+
     it("doesn't matter when there is nothing to change", async () => {
-      expect(await run("--enable-tool", "bandit")).toContain("Nothing to change.");
+      const output = await run("--enable-tool", "bandit");
+      expect(output).toContain("Nothing to change.");
+      expect(output).not.toContain(warning);
     });
   });
 
@@ -475,7 +482,6 @@ describe("standard command: editing tools and patterns", () => {
     [["--enable-pattern", "Bandit_B101", "--disable-pattern", "Bandit_B101"], "--enable-pattern and --disable-pattern both name Bandit_B101."],
     [["--parameter", "max=1"], "--parameter needs --enable-pattern with one pattern."],
     [["--enable-pattern", "Bandit_B101,Bandit_B102", "-p", "max=1"], "--parameter needs --enable-pattern with one pattern."],
-    [["--discard-drafts"], "--discard-drafts only applies to changes to tools and patterns."],
     [["--disable-tool", "pylint", "--link-repos", "api"], "Change tools and patterns in one command"],
     [["--disable-tool", "pylint", "--tool", "bandit"], "It can't be combined with a change."],
   ])("refuses %s", async (args, message) => {
