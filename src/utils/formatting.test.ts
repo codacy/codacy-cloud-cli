@@ -195,7 +195,9 @@ describe("resolveToolUuids", () => {
     { uuid: "uuid-markdownlint", name: "Markdownlint", shortName: "markdownlint", prefix: "Markdownlint_" },
     { uuid: "uuid-remarklint", name: "Remarklint", shortName: "remarklint", prefix: "Remarklint_" },
     { uuid: "uuid-phpmd", name: "PHP Mess Detector", shortName: "phpmd", prefix: "PHPMD_" },
-    { uuid: "uuid-hyphen", name: "Some-Linter", shortName: "some-linter" },
+    { uuid: "uuid-audit", name: "bundler-audit (deprecated)", shortName: "bundleraudit" },
+    { uuid: "uuid-hyphen", name: "Go-Vet", shortName: "govet" },
+    { uuid: "uuid-space", name: "Go Vet", shortName: "govet2" },
   ] as any[];
 
   const fetchTools = vi.fn(async () => mockTools);
@@ -232,9 +234,14 @@ describe("resolveToolUuids", () => {
     ["php-mess-detector", "uuid-phpmd"],
     ["PHP-Mess", "uuid-phpmd"],
     ["eslint-9", "uuid-eslint9"],
-    ["some-linter", "uuid-hyphen"],
+    ["bundler-audit-(deprecated)", "uuid-audit"],
   ])("should accept hyphens for spaces: %s", async (input, uuid) => {
     expect(await resolveToolUuids([input], fetchTools)).toEqual([uuid]);
+  });
+
+  it("should prefer the name as typed over hyphens as spaces", async () => {
+    expect(await resolveToolUuids(["go-vet"], fetchTools)).toEqual(["uuid-hyphen"]);
+    expect(await resolveToolUuids(["go vet"], fetchTools)).toEqual(["uuid-space"]);
   });
 
   it("should name the input as typed when nothing matches with spaces either", async () => {

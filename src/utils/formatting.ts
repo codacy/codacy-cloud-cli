@@ -1265,15 +1265,18 @@ export function findToolByName(
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function matchTools(tools: Tool[], input: string): Tool[] {
-  const lower = input.toLowerCase();
+const lowerCase = (value: string): string => value.toLowerCase();
+const hyphensAsSpaces = (value: string): string => lowerCase(value).replace(/-/g, " ");
+
+function matchTools(tools: Tool[], input: string, normalize: (value: string) => string): Tool[] {
+  const wanted = normalize(input);
   const exact =
-    tools.find((t) => t.name.toLowerCase() === lower) ??
-    tools.find((t) => t.shortName.toLowerCase() === lower);
+    tools.find((t) => normalize(t.name) === wanted) ??
+    tools.find((t) => normalize(t.shortName) === wanted);
   if (exact) return [exact];
 
   return tools.filter((t) =>
-    [t.name, t.shortName, t.prefix].some((value) => value?.toLowerCase().includes(lower)),
+    [t.name, t.shortName, t.prefix].some((value) => value && normalize(value).includes(wanted)),
   );
 }
 
@@ -1284,7 +1287,7 @@ function matchTools(tools: Tool[], input: string): Tool[] {
  * 1. Exact match (case-insensitive) on tool.name
  * 2. Exact match (case-insensitive) on tool.shortName
  * 3. Substring search (case-insensitive) on name, shortName, and prefix — only if exactly one tool matches
- * 4. The same again with hyphens as spaces, as in {@link findToolByName}
+ * 4. If nothing matches, the same again with hyphens as spaces
  *
  * The fetchTools callback is only called when at least one input is not a UUID.
  */
@@ -1303,8 +1306,8 @@ export async function resolveToolUuids(
 
     allTools ??= await fetchTools();
 
-    let matches = matchTools(allTools, input);
-    if (matches.length === 0) matches = matchTools(allTools, input.replace(/-/g, " "));
+    let matches = matchTools(allTools, input, lowerCase);
+    if (matches.length === 0) matches = matchTools(allTools, input, hyphensAsSpaces);
 
     if (matches.length === 1) {
       uuids.push(matches[0].uuid);
