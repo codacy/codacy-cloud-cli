@@ -627,7 +627,7 @@ that constrain future edits:
   (`utils/coding-standard-create.ts`). A draft made from a standard replaces it when
   it is published.
 - **Deleting a live standard also deletes its drafts.** Warn with `printDraftWarning`.
-  `--delete` is `-x`, because `-D` is `--disable-pattern`.
+  `--delete` is `-x`, because `-D` is `--disable-patterns`.
 - **A repository copy has only the repository's own settings.** Codacy leaves out what
   comes from its standards, so `--from-repository` refuses a repository that follows one.
 - **The API ignores unknown tools, patterns, parameters and languages without an error.**

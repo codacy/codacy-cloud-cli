@@ -136,7 +136,7 @@ describe("standard command: deleting", () => {
   });
 
   it.each([
-    ["--rename", "X"], ["--languages", "Go"], ["--disable-pattern", "A"], ["--link-repos", "api"],
+    ["--rename", "X"], ["--languages", "Go"], ["--disable-patterns", "A"], ["--link-repos", "api"],
     ["--unset-default"], ["--tool", "bandit"], ["--parameter", "a=1"], ["--from-standard", "Unused"],
   ])("can't be combined with %s", async (...args) => {
     expect(await fails("Backend", "--delete", ...args, "-y")).toContain(
