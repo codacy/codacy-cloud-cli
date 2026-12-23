@@ -206,7 +206,7 @@ is on. The request must leave out every `enabled` field, or the API answers 500.
 
 | When | What happens |
 |---|---|
-| Making the draft answers 409 | The name is in use: someone else just published an update, or two live standards share the name. The error says both |
+| Making the draft answers 409 | The name is in use. With `--rename`, the API's reason is printed. Without it, someone else just published an update, or two live standards share the name, and the error says so |
 | Making the draft answers 5xx, or nothing | Codacy may have left a draft. The error says how to check |
 | Before the publish | The draft is deleted. The live standard wasn't touched |
 | The publish answers with an error, or nothing | The standard is read again. If it is live, the publish worked and the command succeeds |
@@ -244,7 +244,7 @@ Names matter because an edited standard gets a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (77) +
+`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (78) +
 `coding-standards.test.ts` (11) + 4 refusal cases in
-`repository-token-refusals.test.ts` = 156. `standard-edit.test.ts` runs against a
+`repository-token-refusals.test.ts` = 157. `standard-edit.test.ts` runs against a
 fake that keeps state and copies what Codacy does by itself in a draft.
