@@ -194,6 +194,10 @@ describe("resolveToolUuids", () => {
     { uuid: "uuid-semgrep", name: "Semgrep", shortName: "semgrep", prefix: "Semgrep_" },
     { uuid: "uuid-markdownlint", name: "Markdownlint", shortName: "markdownlint", prefix: "Markdownlint_" },
     { uuid: "uuid-remarklint", name: "Remarklint", shortName: "remarklint", prefix: "Remarklint_" },
+    { uuid: "uuid-phpmd", name: "PHP Mess Detector", shortName: "phpmd", prefix: "PHPMD_" },
+    { uuid: "uuid-audit", name: "bundler-audit (deprecated)", shortName: "bundleraudit" },
+    { uuid: "uuid-hyphen", name: "Go-Vet", shortName: "govet" },
+    { uuid: "uuid-space", name: "Go Vet", shortName: "govet2" },
   ] as any[];
 
   const fetchTools = vi.fn(async () => mockTools);
@@ -224,6 +228,24 @@ describe("resolveToolUuids", () => {
   it("should resolve a unique substring match via name", async () => {
     const result = await resolveToolUuids(["semgr"], fetchTools);
     expect(result).toEqual(["uuid-semgrep"]);
+  });
+
+  it.each([
+    ["php-mess-detector", "uuid-phpmd"],
+    ["PHP-Mess", "uuid-phpmd"],
+    ["eslint-9", "uuid-eslint9"],
+    ["bundler-audit-(deprecated)", "uuid-audit"],
+  ])("should accept hyphens for spaces: %s", async (input, uuid) => {
+    expect(await resolveToolUuids([input], fetchTools)).toEqual([uuid]);
+  });
+
+  it("should prefer the name as typed over hyphens as spaces", async () => {
+    expect(await resolveToolUuids(["go-vet"], fetchTools)).toEqual(["uuid-hyphen"]);
+    expect(await resolveToolUuids(["go vet"], fetchTools)).toEqual(["uuid-space"]);
+  });
+
+  it("should name the input as typed when nothing matches with spaces either", async () => {
+    await expect(resolveToolUuids(["no-such-tool"], fetchTools)).rejects.toThrow('Tool "no-such-tool" not found');
   });
 
   it("should error on ambiguous substring match", async () => {
