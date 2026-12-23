@@ -33,10 +33,12 @@ import {
   formatNameList,
   printStandardHeader,
   refuseDraft,
+  refuseInBoth,
   resolveStandard,
   standardJson,
   withCount,
 } from "../utils/coding-standards";
+import type { EditRequest } from "../utils/coding-standard-edit";
 import { editStandard } from "./standard-edit";
 import { CodingStandardsService } from "../api/client/services/CodingStandardsService";
 import { OrganizationService } from "../api/client/services/OrganizationService";
@@ -47,15 +49,8 @@ import type { CodingStandard } from "../api/client/models/CodingStandard";
 // Cap on concurrent repository lookups, one per name given.
 const LOOKUP_CONCURRENCY = 10;
 
-interface Options {
+interface Options extends EditRequest {
   tool?: string;
-  rename?: string;
-  languages?: string[];
-  enableTools?: string[];
-  disableTools?: string[];
-  enablePatterns?: string[];
-  disablePatterns?: string[];
-  parameter?: ConfiguredParameter[];
   linkRepos?: string[];
   unlinkRepos?: string[];
   setDefault?: boolean;
@@ -449,12 +444,7 @@ async function planUpdate(
     resolveRepositories(provider, organization, linkRequested),
     resolveRepositories(provider, organization, unlinkRequested),
   ]);
-  const inBoth = link.filter((r) => unlink.includes(r));
-  if (inBoth.length > 0) {
-    throw new Error(
-      `--link-repos and --unlink-repos both name ${allNames(inBoth)}.`,
-    );
-  }
+  refuseInBoth("--link-repos and --unlink-repos", link, unlink);
 
   const linked = new Set(linkedNow);
   const isDefault = options.setDefault
