@@ -56,8 +56,8 @@ organization, 8 of 10 standards had equal numbers and two old ones differed
 | Option | Description |
 |---|---|
 | `-t, --tool <tool>` | list the patterns this tool has enabled (tool name or UUID) |
-| `-L, --link-repos <repositories>` | link these repositories (comma-separated names) |
-| `-K, --unlink-repos <repositories>` | unlink these repositories (comma-separated names) |
+| `-L, --link-repos <repositories>` | link these repositories (comma-separated names, repeatable) |
+| `-K, --unlink-repos <repositories>` | unlink these repositories (comma-separated names, repeatable) |
 | `-S, --set-default` | apply the standard to repositories added from now on |
 | `-U, --unset-default` | stop applying it to repositories added from now on |
 | `--dry-run` | show what would change, change nothing |
@@ -91,9 +91,11 @@ order:
    as "Already linked", "Not linked" and so on. If nothing is left, the command
    stops there and exits 0.
 4. Print the plan with every repository name, then ask. `--dry-run` stops before
-   the question. Without a terminal and without `-y`, the answer is no.
+   the question. With `--output json` the plan goes to stderr, next to the
+   question. Without a terminal and without `-y`, the answer is no.
 5. Send the repositories, then the default setting. If only the second request
-   fails, the error says that the repositories were updated.
+   fails, the error says that the repositories were updated, or names the ones
+   that failed.
 
 Repositories that the API returns in `failed` are listed, and the command exits 1.
 
@@ -129,5 +131,5 @@ Names matter because an edited standard can get a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (45) + `coding-standards.test.ts`
-(11) + 3 refusal cases in `repository-token-refusals.test.ts` = 69.
+`standards.test.ts` (10) + `standard.test.ts` (49) + `coding-standards.test.ts`
+(11) + 3 refusal cases in `repository-token-refusals.test.ts` = 73.

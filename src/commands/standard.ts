@@ -51,12 +51,13 @@ interface Options {
   skipConfirmation?: boolean;
 }
 
-function parseRepositoryList(value: string): string[] {
+// Commander passes the earlier value when a flag is repeated.
+function parseRepositoryList(value: string, previous: string[] = []): string[] {
   const names = splitList(value);
   if (names.length === 0) {
     throw new InvalidArgumentError("Name at least one repository.");
   }
-  return names;
+  return [...previous, ...names];
 }
 
 export function registerStandardCommand(program: Command) {
@@ -194,12 +195,12 @@ async function showStandard(
   }
 }
 
-function printHeader(standard: CodingStandard): void {
+function printHeader(standard: CodingStandard, print = console.log): void {
   const tags = [
     ...(standard.isDraft ? [ansis.yellow("Draft")] : []),
     ...(standard.isDefault ? [ansis.green("Default")] : []),
   ];
-  console.log(
+  print(
     `\n${[`${ansis.bold(sanitizeText(standard.name))} ${ansis.dim(`(ID ${standard.id})`)}`, ...tags].join(" | ")}\n`,
   );
 }
@@ -364,6 +365,10 @@ async function updateStandard(
   }
 
   const name = sanitizeText(standard.name);
+  // stdout is for the JSON document, so the plan goes next to the question.
+  if (json && !options.skipConfirmation) {
+    printPlan(standard, changes, unchanged, console.error);
+  }
   const confirmed =
     options.skipConfirmation ||
     (await confirmAction(`Update ${name}: ${summarize(changes)}?`));
@@ -381,7 +386,7 @@ async function updateStandard(
   }
   if (failed.length > 0) {
     console.log(
-      ansis.red(`✗ Codacy couldn't update these repositories: ${failed.map((r) => sanitizeText(r)).join(", ")}.`),
+      ansis.red(`✗ ${couldNotUpdate(failed)}`),
     );
     return;
   }
@@ -484,8 +489,9 @@ function printPlan(
   standard: CodingStandard,
   changes: Changes,
   unchanged: Changes,
+  print = console.log,
 ): void {
-  printHeader(standard);
+  printHeader(standard, print);
   // Every name: these are the repositories the command is about to change.
   const names = (repositories: string[]) =>
     `${exact(repositories.length)}: ${formatNameList(repositories, Infinity)}`;
@@ -500,7 +506,7 @@ function printPlan(
         : "Off. Repositories added from now on won't use this coding standard",
     });
   }
-  if (table.length > 0) console.log(`${table.toString()}\n`);
+  if (table.length > 0) print(`${table.toString()}\n`);
 
   const notes = [
     ...(unchanged.link.length > 0 ? [`Already linked: ${formatNameList(unchanged.link, Infinity)}`] : []),
@@ -508,10 +514,10 @@ function printPlan(
     ...(unchanged.isDefault === true ? ["Already a default coding standard"] : []),
     ...(unchanged.isDefault === false ? ["Not a default coding standard"] : []),
   ];
-  if (notes.length > 0) console.log(ansis.dim(`${notes.join("\n")}\n`));
+  if (notes.length > 0) print(ansis.dim(`${notes.join("\n")}\n`));
 }
 
-/** The changes in one line, for the confirmation: `--output json` has no plan. */
+/** The changes in one line, for the confirmation. */
 function summarize({ link, unlink, isDefault }: Changes): string {
   const count = (n: number) => `${n} ${pluralize("repository", n)}`;
   return [
@@ -521,6 +527,9 @@ function summarize({ link, unlink, isDefault }: Changes): string {
     ...(isDefault === false ? ["unset as default"] : []),
   ].join(", ");
 }
+
+const couldNotUpdate = (repositories: string[]): string =>
+  `Codacy couldn't update these repositories: ${repositories.map((r) => sanitizeText(r)).join(", ")}.`;
 
 /** Apply the changes and return the repositories Codacy couldn't update. */
 async function applyChanges(
@@ -553,9 +562,11 @@ async function applyChanges(
       } catch (err) {
         if (!changesRepositories) throw err;
         // The first request went through, so say what is left to do.
-        throw new Error(
-          `The repositories were updated, but the default setting wasn't: ${sanitizeText(errorReason(err))}`,
-        );
+        const repositories =
+          failed.length > 0
+            ? `${couldNotUpdate(failed)} The default setting wasn't changed either`
+            : "The repositories were updated, but the default setting wasn't";
+        throw new Error(`${repositories}: ${sanitizeText(errorReason(err))}`);
       }
     }
     return failed;

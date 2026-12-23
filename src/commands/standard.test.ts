@@ -421,6 +421,33 @@ describe("standard command", () => {
       expect(output).toContain("Not linked: docs");
     });
 
+    it("adds up repeated flags", async () => {
+      await run("Backend", "-L", "web", "-L", "docs", "-K", "api", "-K", "billing", "-y");
+      expect(api.applyCodingStandardToRepositories.mock.calls[0][3]).toEqual({
+        link: ["docs", "web"],
+        unlink: ["api", "billing"],
+      });
+    });
+
+    it("shows the plan on stderr before asking with --output json", async () => {
+      vi.mocked(confirmAction).mockImplementation(async () => {
+        // The names must be there before the answer.
+        expect(errors()).toMatch(/Link\s+2: docs, web/);
+        expect(errors()).toContain("Already linked: api");
+        expect(console.log).not.toHaveBeenCalled();
+        return true;
+      });
+      const output = await run("Backend", "-L", "web,docs,api", "--output", "json");
+      expect(confirmAction).toHaveBeenCalledOnce();
+      expect(JSON.parse(output).applied).toBe(true);
+    });
+
+    it("prints no plan on stderr when it doesn't ask", async () => {
+      await run("Backend", ...link, "--output", "json", "-y");
+      await run("Backend", ...link, "--output", "json", "--dry-run");
+      expect(console.error).not.toHaveBeenCalled();
+    });
+
     it("does nothing when everything is already in place", async () => {
       const output = await run("Backend", "--link-repos", "api", "--set-default");
       expect(output).toContain("Already linked: api");
@@ -501,6 +528,18 @@ describe("standard command", () => {
       expect(errors()).toContain(
         "The repositories were updated, but the default setting wasn't: No permission",
       );
+    });
+
+    it("names the failed repositories when the default setting fails too", async () => {
+      api.applyCodingStandardToRepositories.mockResolvedValue({
+        data: { successful: ["docs"], failed: ["web"] },
+      } as any);
+      api.setDefaultCodingStandard.mockRejectedValue(apiError(403, "No permission") as any);
+      await expect(run("Backend", ...link, "--unset-default", "-y")).rejects.toThrow("process.exit called");
+      expect(errors()).toContain(
+        "Codacy couldn't update these repositories: web. The default setting wasn't changed either: No permission",
+      );
+      expect(errors()).not.toContain("were updated");
     });
 
     it("doesn't touch the default when the repositories fail", async () => {
