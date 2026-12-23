@@ -263,6 +263,7 @@ so Codacy reports the repositories that it couldn't link.
 | Making the draft or the copy answers 5xx, or nothing | Codacy may have left one. The error says how to check |
 | The publish fails | As in an edit (`publishDraft`) |
 | The rename of a copy fails | The copy stays under the name Codacy gave it, as in the app. The error gives its name and ID, and the command that finishes the rename |
+| A failure after Codacy made something, with `--link-repos` or `--set-default` | Those steps are skipped. The error ends with "Not done either" and lists them |
 | Linking or the default setting fails | The standard stays. The error gives its ID and says what is missing |
 
 ### Deleting

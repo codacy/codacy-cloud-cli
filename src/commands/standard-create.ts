@@ -1,5 +1,6 @@
 import ora from "ora";
 import ansis from "ansis";
+import { ApiError } from "../api/client/core/ApiError";
 import {
   CreatePlan,
   CreateSource,
@@ -70,7 +71,13 @@ export async function createStandard(
   if (!confirmed) return;
 
   const creating = ora("Creating coding standard...").start();
-  const newId = await applyCreate(org, plan).finally(() => creating.stop());
+  const newId = await applyCreate(org, plan)
+    .catch((err) => {
+      // A plain API error means that Codacy created nothing, so nothing was skipped.
+      if (!extras || err instanceof ApiError) throw err;
+      throw new Error(`${errorReason(err)} Not done either: ${extras}.`);
+    })
+    .finally(() => creating.stop());
   const failed = extras ? await applyExtras(org, name, newId, changes) : [];
   if (failed.length > 0) process.exitCode = 1;
 

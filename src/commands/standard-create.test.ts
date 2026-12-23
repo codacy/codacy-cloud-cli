@@ -328,6 +328,15 @@ describe("standard command: creating", () => {
       expect(standards.map((s) => s.name)).toEqual(["Backend", "AI Policy", "Copy of Backend"]);
     });
 
+    it("says what it skipped when the rename fails", async () => {
+      api.createCodingStandard.mockRejectedValue(apiError(403, "No permission"));
+      expect(await createFails("--from-standard", "Backend", "--link-repos", "api", "--set-default", "-y")).toContain(
+        "with --rename to finish. Not done either: link 1 repository, set as default.",
+      );
+      expect(api.applyCodingStandardToRepositories).not.toHaveBeenCalled();
+      expect(api.setDefaultCodingStandard).not.toHaveBeenCalled();
+    });
+
     it("deletes nothing when Codacy doesn't confirm the publish", async () => {
       api.promoteDraftCodingStandard.mockRejectedValue(apiError(504, "Timed out"));
       expect(await createFails("--from-standard", "Backend", "-y")).toContain("Run 'codacy standard gh test-org 21' to check it.");
@@ -409,6 +418,19 @@ describe("standard command: creating", () => {
         "Codacy didn't confirm that it published Strict: fetch failed. Run 'codacy standard gh test-org 20' to check it.",
       );
       expect(api.deleteCodingStandard).not.toHaveBeenCalled();
+    });
+
+    it("says what it skipped when the publish isn't confirmed", async () => {
+      api.promoteDraftCodingStandard.mockRejectedValue(new Error("fetch failed"));
+      expect(await createFails("--languages", "Python", "--link-repos", "api", "-y")).toContain(
+        "If it still says Draft, nothing was changed. Not done either: link 1 repository.",
+      );
+      expect(api.applyCodingStandardToRepositories).not.toHaveBeenCalled();
+    });
+
+    it("doesn't list what it skipped when Codacy refuses to create it", async () => {
+      api.createCodingStandard.mockRejectedValue(apiError(403, "No permission"));
+      expect(await createFails("--languages", "Python", "--link-repos", "api", "-y")).not.toContain("Not done either");
     });
 
     it("says that the coding standard exists when only the links fail", async () => {
