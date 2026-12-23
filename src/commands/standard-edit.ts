@@ -20,7 +20,7 @@ import {
 import { createTable } from "../utils/output";
 import { sanitizeText } from "../utils/sanitize";
 
-// The part of `standard` that changes tools and patterns.
+// The part of `standard` that changes the name, languages, tools and patterns.
 
 interface EditOptions extends EditRequest {
   dryRun?: boolean;
@@ -50,6 +50,8 @@ export async function editStandard(
     repositories: plan.repositories,
     unlinkedRepositories: plan.unlinkedRepositories,
     keptOff: plan.keptOff,
+    addedTools: plan.addedTools,
+    removedTools: plan.removedTools,
     draftIds: plan.draftIds,
   });
 
@@ -73,7 +75,7 @@ export async function editStandard(
     return;
   }
   console.log(
-    `${ansis.green("✓")} ${name} updated. New ID: ${ansis.bold(String(newId))} (was ${standard.id})`,
+    `${ansis.green("✓")} ${sanitizeText(plan.target.name)} updated. New ID: ${ansis.bold(String(newId))} (was ${standard.id})`,
   );
   console.log(ansis.dim("Repositories use the changes from their next analysis."));
 }
@@ -90,6 +92,11 @@ function printEdit(
   const row = (label: string, names: string[], max = Infinity) => {
     if (names.length > 0) table.push({ [label]: withCount(names, max) });
   };
+  if (changes.name !== undefined) table.push({ "Rename to": sanitizeText(changes.name) });
+  row("Add languages", changes.languages?.add ?? []);
+  row("Remove languages", changes.languages?.remove ?? []);
+  row("Add tools", plan.addedTools.map((t) => t.name));
+  row("Remove tools", plan.removedTools.map((t) => t.name));
   for (const [label, enabled] of [["on", true], ["off", false]] as const) {
     row(`Turn ${label} tools`, toolNames(changes, enabled));
     row(`Turn ${label} patterns`, patternIds(changes, enabled));
@@ -105,16 +112,12 @@ function printEdit(
   const note = (label: string, names: string[]) => {
     if (names.length > 0) notes.push(`${label}: ${allNames(names)}`);
   };
+  if (unchanged.name !== undefined) notes.push(`Already named ${sanitizeText(unchanged.name)}`);
+  note("Already covers", unchanged.languages?.add ?? []);
   note("Already on", [...toolNames(unchanged, true), ...patternIds(unchanged, true)]);
   note("Already off", [...toolNames(unchanged, false), ...patternIds(unchanged, false)]);
   note("Already set", unchanged.patterns.flatMap(parameterNames));
-  if (plan.unlinkedRepositories.length > 0) {
-    notes.push("Codacy unlinks repositories that have none of the coding standard's languages.");
-  }
-  note("New tools that stay off", plan.keptOff.map((t) => t.name));
-  if (standard.complianceType && !isEmptyEdit(changes)) {
-    notes.push("Codacy decides what is on in this coding standard. An update can also turn on its newest patterns.");
-  }
+  notes.push(...automaticChanges(plan));
   if (notes.length > 0) print(ansis.dim(`${notes.join("\n")}\n`));
 
   // Publishing deletes them, and someone may still need them.
@@ -126,6 +129,23 @@ function printEdit(
       ),
     );
   }
+}
+
+/** What Codacy does by itself in this update. */
+function automaticChanges({ standard, changes, addedTools, removedTools, unlinkedRepositories, keptOff }: EditPlan): string[] {
+  return [
+    ...(addedTools.length > 0 ? ["Codacy turns on the default tools of the languages you add."] : []),
+    ...(removedTools.length > 0
+      ? ["Codacy removes tools that support none of the coding standard's languages. Their settings are lost."]
+      : []),
+    ...(unlinkedRepositories.length > 0
+      ? ["Codacy unlinks repositories that have none of the coding standard's languages."]
+      : []),
+    ...(keptOff.length > 0 ? [`New tools that stay off: ${allNames(keptOff.map((t) => t.name))}`] : []),
+    ...(standard.complianceType && !isEmptyEdit(changes)
+      ? ["Codacy decides what is on in this coding standard. An update can also turn on its newest patterns."]
+      : []),
+  ];
 }
 
 const toolNames = ({ tools }: Edits, enabled: boolean): string[] =>
@@ -142,6 +162,9 @@ function summarize(changes: Edits): string {
   const part = (action: string, noun: string, n: number) =>
     n > 0 ? [`${action} ${pluralize(noun, n, true)}`] : [];
   return [
+    ...(changes.name === undefined ? [] : [`rename to ${sanitizeText(changes.name)}`]),
+    ...part("add", "language", changes.languages?.add.length ?? 0),
+    ...part("remove", "language", changes.languages?.remove.length ?? 0),
     ...part("turn on", "tool", toolNames(changes, true).length),
     ...part("turn off", "tool", toolNames(changes, false).length),
     ...part("turn on", "pattern", patternIds(changes, true).length),

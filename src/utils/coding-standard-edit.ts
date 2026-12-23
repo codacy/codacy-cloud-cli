@@ -13,6 +13,7 @@ import {
   fetchStandardPatterns,
   fetchStandardRepositories,
   fetchStandards,
+  normalizeName,
   refuseDraft,
   refuseInBoth,
   resolveStandard,
@@ -29,6 +30,9 @@ const CONCURRENCY = 10;
 
 /** The names are the command's options. */
 export interface EditRequest {
+  rename?: string;
+  /** Every language the standard should have. */
+  languages?: string[];
   enableTools?: string[];
   disableTools?: string[];
   enablePatterns?: string[];
@@ -52,13 +56,31 @@ export interface PatternChange {
   parameters?: ConfiguredParameter[];
 }
 
-export interface Edits {
+export interface LanguageChange {
+  add: string[];
+  remove: string[];
+}
+
+interface Settings {
+  /** The new name. */
+  name?: string;
+  languages?: LanguageChange;
+}
+
+export interface Edits extends Settings {
   tools: ToolChange[];
   patterns: PatternChange[];
 }
 
+interface ToolName {
+  uuid: string;
+  name: string;
+}
+
 export interface EditPlan {
   standard: CodingStandard;
+  /** What the draft is made with. */
+  target: Pick<CodingStandard, "name" | "languages">;
   /** On or off, for every tool the standard has an entry for. */
   current: Map<string, boolean>;
   changes: Edits;
@@ -68,7 +90,11 @@ export interface EditPlan {
   /** Linked now, but Codacy leaves them out of the draft. */
   unlinkedRepositories: string[];
   /** Tools the draft adds and would turn on. The edit turns them off again. */
-  keptOff: Array<{ uuid: string; name: string }>;
+  keptOff: ToolName[];
+  /** Tools the draft turns on by default for a language that the edit adds. */
+  addedTools: ToolName[];
+  /** Tools that are on now, but support none of the languages after the edit. */
+  removedTools: ToolName[];
   /** Drafts with the same name. Publishing deletes the ones copied from this standard. */
   draftIds: number[];
 }
@@ -89,51 +115,147 @@ export async function planEdit(
   const resolver = new ToolCatalog();
   const catalog = new Map((await resolver.all()).map((t) => [t.uuid, t]));
 
-  const tools = await planTools(standard, current, resolver, catalog, request);
-  const patterns = await planPatterns(
-    provider,
-    organization,
-    standard,
-    current,
-    catalog,
-    tools.changes,
-    request,
-  );
+  const settings = planSettings(standard, standards, catalog, request);
+  const target = { ...standard, ...settings.target };
+  // Codacy leaves a tool out of the draft if it supports none of the languages.
+  const isKept = (uuid: string) => {
+    const tool = catalog.get(uuid);
+    return tool !== undefined && supports(tool, target.languages);
+  };
+  const kept = new Map([...current].filter(([uuid]) => isKept(uuid)));
+  const removedTools = [...current]
+    .filter(([uuid, isOn]) => isOn && !isKept(uuid))
+    .map(([uuid]) => ({ uuid, name: catalog.get(uuid)?.name ?? uuid }));
+
+  const tools = await planTools(target, kept, resolver, catalog, request);
+  const { addedTools, keptOff } = planNewTools(target, current, catalog, settings.changes.languages?.add ?? [], tools);
+  const states = new Map([
+    ...kept,
+    ...addedTools.map(({ uuid }) => [uuid, true] as const),
+    ...tools.changes.map(({ uuid, enabled }) => [uuid, enabled] as const),
+  ]);
+  const patterns = await planPatterns(provider, organization, target, kept, catalog, states, request);
   const plan: EditPlan = {
     standard,
+    target: settings.target,
     current,
-    changes: { tools: tools.changes, patterns: patterns.changes },
-    unchanged: { tools: tools.unchanged, patterns: patterns.unchanged },
+    changes: { ...settings.changes, tools: tools.changes, patterns: patterns.changes },
+    unchanged: {
+      ...settings.unchanged,
+      tools: tools.unchanged.filter((t) => !removedTools.some((r) => r.uuid === t.uuid)),
+      patterns: patterns.unchanged,
+    },
     repositories: [],
     unlinkedRepositories: [],
     keptOff: [],
+    addedTools: [],
+    removedTools: [],
     draftIds: draftsOf(standard, standards).map((d) => d.id),
   };
   // Without a change there is no draft, so nothing below would happen.
   if (isEmptyEdit(plan.changes)) return plan;
 
   const linked = await fetchStandardRepositories(provider, organization, standard.id);
-  const unlinked = await repositoriesWithoutLanguage(provider, organization, standard, linked);
-  const requested = new Set(tools.changes.map((t) => t.uuid));
+  const unlinked = await repositoriesWithoutLanguage(provider, organization, target.languages, linked);
   return {
     ...plan,
     repositories: linked.filter((r) => !unlinked.has(r)),
     unlinkedRepositories: linked.filter((r) => unlinked.has(r)),
-    // Codacy decides what is on in a compliance standard.
-    keptOff: standard.complianceType
-      ? []
-      : [...catalog.values()]
-          .filter((t) => !current.has(t.uuid) && !requested.has(t.uuid) && t.enabledByDefault && supports(t, standard))
-          .map(({ uuid, name }) => ({ uuid, name })),
+    keptOff,
+    addedTools,
+    removedTools,
   };
 }
 
-export const isEmptyEdit = ({ tools, patterns }: Edits): boolean =>
-  tools.length + patterns.length === 0;
+export const isEmptyEdit = ({ name, languages, tools, patterns }: Edits): boolean =>
+  name === undefined && languages === undefined && tools.length + patterns.length === 0;
 
 /** Codacy adds to a draft every tool that supports one of its languages. */
-const supports = (tool: Tool, standard: CodingStandard): boolean =>
-  tool.languages.some((l) => standard.languages.includes(l));
+const supports = (tool: Tool, languages: string[]): boolean =>
+  tool.languages.some((l) => languages.includes(l));
+
+/** Check the new name and languages, and leave out what is already in place. */
+function planSettings(
+  standard: CodingStandard,
+  standards: CodingStandard[],
+  catalog: Map<string, Tool>,
+  request: EditRequest,
+): { target: EditPlan["target"]; changes: Settings; unchanged: Settings } {
+  const name = request.rename ?? standard.name;
+  const languages = request.languages
+    ? resolveLanguages(request.languages, standard, catalog)
+    : standard.languages;
+
+  // Codacy refuses this too, but only on the real update.
+  const other = standards.find(
+    (s) => !s.isDraft && s.id !== standard.id && normalizeName(s.name) === normalizeName(name),
+  );
+  if (request.rename !== undefined && other) {
+    throw new Error(`Another coding standard is already named ${sanitizeText(other.name)} (ID ${other.id}).`);
+  }
+
+  const add = languages.filter((l) => !standard.languages.includes(l));
+  const remove = standard.languages.filter((l) => !languages.includes(l));
+  const changesLanguages = add.length + remove.length > 0;
+  if (changesLanguages && standard.complianceType) {
+    throw new Error(`The languages of ${sanitizeText(standard.name)} can't be changed. Codacy applies it to all languages.`);
+  }
+  return {
+    target: { name, languages },
+    changes: {
+      ...(name !== standard.name && { name }),
+      ...(changesLanguages && { languages: { add, remove } }),
+    },
+    unchanged: {
+      ...(request.rename === standard.name && { name }),
+      ...(request.languages && !changesLanguages && { languages: { add: languages, remove: [] } }),
+    },
+  };
+}
+
+/** Codacy accepts an unknown language without an error, so match every name. */
+function resolveLanguages(
+  requested: string[],
+  standard: CodingStandard,
+  catalog: Map<string, Tool>,
+): string[] {
+  // An older standard can have languages that no tool supports now. They can stay.
+  const supported = [...new Set([...catalog.values()].flatMap((t) => t.languages))];
+  const known = new Map([...supported, ...standard.languages].map((l) => [l.toLowerCase(), l]));
+  const unknown = requested.filter((l) => !known.has(l.toLowerCase()));
+  if (unknown.length > 0) {
+    throw new Error(
+      `${pluralize("Language", unknown.length)} not found: ${allNames(unknown)}. Codacy has tools for: ${allNames(supported.sort((a, b) => a.localeCompare(b)))}.`,
+    );
+  }
+  return [...new Set(requested.flatMap((l) => known.get(l.toLowerCase()) ?? []))];
+}
+
+/**
+ * The tools that the draft adds and turns on by default. The ones for an added
+ * language stay on, as in the app. The others are only newer than the standard.
+ */
+function planNewTools(
+  { languages, complianceType }: CodingStandard,
+  current: Map<string, boolean>,
+  catalog: Map<string, Tool>,
+  addedLanguages: string[],
+  requested: { changes: ToolChange[]; unchanged: ToolChange[] },
+): { addedTools: ToolName[]; keptOff: ToolName[] } {
+  // Codacy decides what is on in a compliance standard.
+  if (complianceType) return { addedTools: [], keptOff: [] };
+  const isIn = (changes: ToolChange[], uuid: string) => changes.some((t) => t.uuid === uuid);
+  const newTools = [...catalog.values()].filter(
+    (t) => t.enabledByDefault && !current.has(t.uuid) && !isIn(requested.changes, t.uuid) && supports(t, languages),
+  );
+  // `unchanged` has the new tools that the user asked to turn off.
+  const staysOn = (t: Tool) => supports(t, addedLanguages) && !isIn(requested.unchanged, t.uuid);
+  const names = (tools: Tool[]) => tools.map(({ uuid, name }) => ({ uuid, name }));
+  return {
+    addedTools: names(newTools.filter(staysOn)),
+    keptOff: names(newTools.filter((t) => !staysOn(t))),
+  };
+}
 
 /** On or off, for every tool the standard has an entry for. */
 async function fetchToolStates(
@@ -172,7 +294,7 @@ async function planTools(
   // Codacy ignores a tool that isn't in the draft, without an error.
   const unsupported = enable.filter((uuid) => {
     const tool = catalog.get(uuid);
-    return !current.has(uuid) && tool !== undefined && !supports(tool, standard);
+    return !current.has(uuid) && tool !== undefined && !supports(tool, standard.languages);
   });
   if (unsupported.length > 0) {
     throw new Error(
@@ -196,7 +318,8 @@ async function planPatterns(
   standard: CodingStandard,
   current: Map<string, boolean>,
   catalog: Map<string, Tool>,
-  toolChanges: ToolChange[],
+  /** On or off after the edit. */
+  states: Map<string, boolean>,
   request: EditRequest,
 ): Promise<{ changes: PatternChange[]; unchanged: PatternChange[] }> {
   const enable = [...new Set(request.enablePatterns)];
@@ -222,11 +345,9 @@ async function planPatterns(
   const changes = plans.flatMap((p) => p.change ?? []);
   if (changes.some((p) => p.enabled !== undefined)) refuseCompliance(standard);
 
-  const isOn = (uuid: string) =>
-    toolChanges.find((t) => t.uuid === uuid)?.enabled ?? current.get(uuid);
   // A pattern that is on doesn't run while its tool is off, so "already on" would mislead.
   const needsTool = plans.flatMap((p) => p.change ?? (p.unchanged?.enabled ? p.unchanged : []));
-  const offTools = [...new Set(needsTool.filter((p) => !isOn(p.toolUuid)).map((p) => p.tool))];
+  const offTools = [...new Set(needsTool.filter((p) => !states.get(p.toolUuid)).map((p) => p.tool))];
   if (offTools.length > 0) {
     throw new Error(
       `The patterns of ${allNames(offTools)} can't be changed while the ${pluralize("tool", offTools.length)} ${offTools.length === 1 ? "is" : "are"} off. To change them, turn on the ${pluralize("tool", offTools.length)} with --enable-tools.`,
@@ -280,7 +401,7 @@ async function findPatterns(
   catalog: Map<string, Tool>,
 ): Promise<FoundPattern[]> {
   const newTools = [...catalog.values()]
-    .filter((t) => !current.has(t.uuid) && supports(t, standard))
+    .filter((t) => !current.has(t.uuid) && supports(t, standard.languages))
     .map((t) => t.uuid);
   const toolUuids = [...current.keys(), ...newTools];
   const found = new Map<string, FoundPattern>();
@@ -381,7 +502,7 @@ function refuseCompliance(standard: CodingStandard): void {
 async function repositoriesWithoutLanguage(
   provider: string,
   organization: string,
-  standard: CodingStandard,
+  languages: string[],
   linked: string[],
 ): Promise<Set<string>> {
   const left = new Set(linked);
@@ -394,7 +515,7 @@ async function repositoriesWithoutLanguage(
       100,
       undefined,
       "AllSynced",
-      standard.languages.join(","),
+      languages.join(","),
     );
     for (const repository of data) left.delete(repository.name);
     cursor = pagination?.cursor;
@@ -415,7 +536,7 @@ export async function applyEdit(
   plan: EditPlan,
 ): Promise<number> {
   const { standard } = plan;
-  const draftId = await createDraft(provider, organization, standard);
+  const draftId = await createDraft(provider, organization, standard, plan.target);
 
   try {
     const tools = await changeDraft(provider, organization, draftId, plan);
@@ -454,21 +575,22 @@ const isRefusal = (err: unknown): boolean =>
 async function createDraft(
   provider: string,
   organization: string,
-  { id, name, languages }: CodingStandard,
+  { id, name }: CodingStandard,
+  target: EditPlan["target"],
 ): Promise<number> {
   try {
     const { data } = await CodingStandardsService.createCodingStandard(
       provider,
       organization,
-      { name, languages },
+      { name: target.name, languages: target.languages },
       undefined,
       id,
     );
     return data.id;
   } catch (err) {
     const list = `codacy standards ${sanitizeText(provider)} ${sanitizeText(organization)}`;
-    // Codacy only says that the name is in use, but the user didn't choose one.
-    if (err instanceof ApiError && err.status === 409) {
+    // Codacy only says that the name is in use, which doesn't help if the edit keeps it.
+    if (err instanceof ApiError && err.status === 409 && target.name === name) {
       throw new Error(
         `Nothing was changed. Someone else just updated ${sanitizeText(name)}, or another coding standard has the same name. Run '${list}' to check.`,
       );
@@ -485,13 +607,14 @@ async function changeDraft(
   provider: string,
   organization: string,
   draftId: number,
-  { standard, current, changes }: EditPlan,
+  { standard, current, changes, addedTools }: EditPlan,
 ): Promise<Map<string, boolean>> {
   const inDraft = await fetchToolStates(provider, organization, draftId);
   const tools = new Map(changes.tools.map((t) => [t.uuid, t.enabled]));
   if (!standard.complianceType) {
+    const staysOn = new Set(addedTools.map((t) => t.uuid));
     for (const [uuid, isOn] of inDraft) {
-      if (isOn && !current.has(uuid) && !tools.has(uuid)) tools.set(uuid, false);
+      if (isOn && !current.has(uuid) && !tools.has(uuid) && !staysOn.has(uuid)) tools.set(uuid, false);
     }
   }
 
@@ -510,7 +633,7 @@ async function changeDraft(
       },
     );
   }
-  return tools;
+  return new Map([...tools, ...addedTools.map(({ uuid }) => [uuid, true] as const)]);
 }
 
 /** Codacy accepts some changes and ignores them, so read the draft back. */
@@ -518,7 +641,7 @@ async function checkDraft(
   provider: string,
   organization: string,
   draftId: number,
-  { standard, changes, keptOff, unlinkedRepositories }: EditPlan,
+  { standard, changes, keptOff, addedTools, unlinkedRepositories }: EditPlan,
   tools: Map<string, boolean>,
 ): Promise<void> {
   const [states, inDraft, inLive] = await Promise.all([
@@ -526,7 +649,7 @@ async function checkDraft(
     fetchStandardRepositories(provider, organization, draftId),
     fetchStandardRepositories(provider, organization, standard.id),
   ]);
-  const names = new Map([...changes.tools, ...keptOff].map((t) => [t.uuid, t.name]));
+  const names = new Map([...changes.tools, ...keptOff, ...addedTools].map((t) => [t.uuid, t.name]));
   const wrong = [...tools]
     .filter(([uuid, enabled]) => (states.get(uuid) ?? false) !== enabled)
     .map(([uuid]) => names.get(uuid) ?? uuid);

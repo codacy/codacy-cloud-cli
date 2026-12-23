@@ -38,7 +38,7 @@ export async function fetchStandards(
   ).data;
 }
 
-const normalizeName = (name: string): string => name.trim().toLowerCase();
+export const normalizeName = (name: string): string => name.trim().toLowerCase();
 
 /**
  * The drafts that share a live standard's name. The API doesn't say which

@@ -70,6 +70,15 @@ const listOption =
     return [...previous, ...names];
   };
 
+/** The same limits as Codacy. */
+function parseName(value: string): string {
+  const name = value.trim();
+  if (name.length < 1 || name.length > 128) {
+    throw new InvalidArgumentError("A name has 1 to 128 characters.");
+  }
+  return name;
+}
+
 export function registerStandardCommand(program: Command) {
   program
     .command("standard")
@@ -88,6 +97,8 @@ export function registerStandardCommand(program: Command) {
       "set a parameter of the pattern in --enable-patterns (repeatable)",
       (value: string, previous: ConfiguredParameter[] = []) => [...previous, parseNameValue(value)],
     )
+    .option("-n, --rename <name>", "change the name of the coding standard", parseName)
+    .option("-l, --languages <languages>", "set the languages, replacing the current ones (comma-separated)", listOption("language"))
     .option("-L, --link-repos <repositories>", "link these repositories to the coding standard (comma-separated names)", listOption("repository"))
     .option("-K, --unlink-repos <repositories>", "unlink these repositories from the coding standard (comma-separated names)", listOption("repository"))
     .option("-S, --set-default", "apply the coding standard to repositories added from now on")
@@ -105,6 +116,7 @@ Examples:
   $ codacy standard gh my-org "Backend" --output json
   $ codacy standard gh my-org "Backend" --disable-tools pylint --enable-patterns Bandit_B101 --dry-run
   $ codacy standard gh my-org "Backend" --enable-patterns Lizard_nloc-medium --parameter threshold=80
+  $ codacy standard gh my-org "Backend" --rename "Services" --languages Python,Go --dry-run
   $ codacy standard gh my-org "Backend" --link-repos api,billing --dry-run
   $ codacy standard gh my-org "Backend" --link-repos api --unlink-repos web
   $ codacy standard gh my-org "Backend" --set-default -y
@@ -145,7 +157,9 @@ const isUpdate = (o: Options): boolean =>
   Boolean(o.linkRepos || o.unlinkRepos || o.setDefault || o.unsetDefault);
 
 const isEdit = (o: Options): boolean =>
-  Boolean(o.enableTools || o.disableTools || o.enablePatterns || o.disablePatterns);
+  Boolean(
+    o.rename || o.languages || o.enableTools || o.disableTools || o.enablePatterns || o.disablePatterns,
+  );
 
 function rejectIncoherentEdit(o: Options): void {
   if (o.parameter && new Set(o.enablePatterns).size !== 1) {
@@ -158,7 +172,7 @@ function rejectIncoherentEdit(o: Options): void {
   }
   // An edit publishes a new version with a new ID. The other changes don't.
   if (isEdit(o) && isUpdate(o)) {
-    throw new Error("Change tools and patterns in one command, and repositories and the default setting in another.");
+    throw new Error("Change repositories and the default setting in one command, and the rest in another.");
   }
 }
 

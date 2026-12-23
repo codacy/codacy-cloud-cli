@@ -1,13 +1,12 @@
 # `standards` / `standard`
 
-Status: ✅ List, show, link, set default, and edit tools and patterns done — [OD-1563](https://linear.app/codacy/issue/OD-1563)
+Status: ✅ List, show, link, set default, and edit done — [OD-1563](https://linear.app/codacy/issue/OD-1563)
 
 An organization's coding standards. Until these commands, the CLI could only link
 a standard to a repository or unlink it (`repository --link-standard <id>`), and
 nothing could list the IDs. `standards` is read-only. `standard` can link and
-unlink repositories, change the default setting, and edit tools and patterns.
-Creating a standard, and editing its name and languages, come in later pull
-requests of OD-1563.
+unlink repositories, change the default setting, and edit tools, patterns, the
+name and languages. Creating a standard comes in a later pull request of OD-1563.
 
 ## API
 
@@ -67,6 +66,8 @@ organization, 8 of 10 standards had equal numbers and two old ones differed
 | `-E, --enable-patterns <patterns>` | turn on these patterns (comma-separated IDs, repeatable) |
 | `-D, --disable-patterns <patterns>` | turn off these patterns |
 | `-p, --parameter <name=value>` | set a parameter of the one pattern in `--enable-patterns` (repeatable) |
+| `-n, --rename <name>` | change the name (1 to 128 characters) |
+| `-l, --languages <languages>` | set the languages, replacing the current ones (comma-separated, repeatable) |
 | `-L, --link-repos <repositories>` | link these repositories (comma-separated names, repeatable) |
 | `-K, --unlink-repos <repositories>` | unlink these repositories (comma-separated names, repeatable) |
 | `-S, --set-default` | apply the standard to repositories added from now on |
@@ -122,7 +123,7 @@ stays the same.
 several default standards. `--dry-run` and `-y` are errors without a change flag,
 and so are `--tool` with a change flag, and both default flags together.
 
-### Editing tools and patterns
+### Editing
 
 Codacy can't change a live standard. `applyEdit` copies it to a draft, changes the
 draft, reads it back and publishes it. **Publishing replaces the live standard, so
@@ -165,6 +166,24 @@ There is no command that lists every pattern of a standard. The help shows
 the commands that print pattern IDs (`standard --tool`, `patterns` and `issue`), and
 the "not found" error points to the help.
 
+**The name and languages are set when the draft is made**, so they need no request of
+their own.
+
+- **`--languages` replaces the list.** Most standards made in the app cover 57 or 58
+  languages, so to add one to those the user has to name them all.
+- **Adding a language turns on its default tools**, as in the app. They are listed
+  under "Add tools". `--disable-tools` in the same command keeps one off. Other tools
+  that are newer than the standard still stay off.
+- **Removing a language removes the tools that support none of the others**, with
+  their settings, and unlinks the repositories that have none of them. Both are
+  listed.
+- Languages match without case. The valid ones are those of the tool catalog (the
+  same 43 as `/languages/tools`), and those the standard already has. Older standards
+  have languages that no tool supports now, such as HTML.
+- The API refuses a name that another live standard has, and doesn't look at case.
+  The plan checks it first, so a dry run finds it too.
+- The languages of a compliance standard can't change. Its name can.
+
 **Someone else can change the standard during the edit.** Codacy copies the links
 when it makes the draft, and publishing doesn't merge later ones. `checkDraft`
 compares the draft with the live standard just before the publish, and stops if a
@@ -187,7 +206,7 @@ is on. The request must leave out every `enabled` field, or the API answers 500.
 
 | When | What happens |
 |---|---|
-| Making the draft answers 409 | The name is in use: someone else just published an update, or two live standards share the name. The error says both |
+| Making the draft answers 409 | The name is in use. With `--rename`, the API's reason is printed. Without it, someone else just published an update, or two live standards share the name, and the error says so |
 | Making the draft answers 5xx, or nothing | Codacy may have left a draft. The error says how to check |
 | Before the publish | The draft is deleted. The live standard wasn't touched |
 | The publish answers with an error, or nothing | The standard is read again. If it is live, the publish worked and the command succeeds |
@@ -217,14 +236,15 @@ Names matter because an edited standard gets a new ID.
 - `standard` with a change: `{ standard: { id, name }, dryRun, applied, changes, unchanged, failed?, aborted? }`.
   `changes` and `unchanged` have `{ link, unlink, isDefault? }`. `isDefault` is
   the value asked for. `failed` is there after an update, `aborted` after a no.
-- `standard` with an edit: `{ standard: { id, name }, dryRun, applied, changes, unchanged, repositories, unlinkedRepositories, keptOff, draftIds, newId?, aborted? }`.
+- `standard` with an edit: `{ standard: { id, name }, dryRun, applied, changes, unchanged, repositories, unlinkedRepositories, keptOff, addedTools, removedTools, draftIds, newId?, aborted? }`.
   `changes` and `unchanged` have `tools` (`{ uuid, name, enabled }`) and `patterns`
-  (`{ id, toolUuid, tool, enabled?, parameters? }`). `standard.id` is the old ID and
+  (`{ id, toolUuid, tool, enabled?, parameters? }`), and with those flags `name` and
+  `languages` (`{ add, remove }`). `standard.id` is the old ID and
   `newId` the one to use after the update.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (59) +
+`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (78) +
 `coding-standards.test.ts` (11) + 4 refusal cases in
-`repository-token-refusals.test.ts` = 138. `standard-edit.test.ts` runs against a
+`repository-token-refusals.test.ts` = 157. `standard-edit.test.ts` runs against a
 fake that keeps state and copies what Codacy does by itself in a draft.
