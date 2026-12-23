@@ -319,7 +319,7 @@ describe("standard command: editing", () => {
 
     it.each(["Lizard_nloc", "Lizard_ccn"])("needs the new tool on for %s", async (pattern) => {
       expect(await fails("--enable-patterns", pattern, "-y")).toContain(
-        "The patterns of Lizard can't be changed while the tool is off. Add --enable-tools to change them.",
+        "The patterns of Lizard can't be changed while the tool is off. To change them, turn on the tool with --enable-tools.",
       );
       nothingWritten();
     });
@@ -357,7 +357,7 @@ describe("standard command: editing", () => {
 
   describe("what Codacy would ignore or drop without an error", () => {
     it.each([
-      ["patterns", ["--enable-patterns", "Bandit_B101,Bandit_B1,bandit_b101"], "Patterns not found in Backend: Bandit_B1, bandit_b101. Pattern IDs are case-sensitive. Run 'codacy standard --help' to see how to find them."],
+      ["patterns", ["--enable-patterns", "Bandit_B101,Bandit_B1,bandit_b101"], "Patterns not found in Backend: Bandit_B1, bandit_b101. Pattern IDs are case-sensitive, and the tool has to support a language of the coding standard. Run 'codacy standard --help' to see how to find them."],
       ["tools", ["--enable-tools", "nope"], 'Tool "nope" not found.'],
       ["tool UUIDs", ["--disable-tools", uuid(9)], `Tool not found: ${uuid(9)}.`],
       ["parameters", ["--enable-patterns", "Bandit_B102", "-p", "maximum=8"], "Bandit_B102 has no parameter named maximum. Its parameters are: max, min."],
@@ -386,7 +386,7 @@ describe("standard command: editing", () => {
         return response;
       }) as any);
       expect(await fails("--disable-tools", "pylint", "-y")).toContain(
-        "The update would also unlink 1 repository from Backend: billing. Nothing was changed.",
+        "The update would also change which repositories use Backend: billing. Nothing was changed.",
       );
       expect(api.promoteDraftCodingStandard).not.toHaveBeenCalled();
       liveIsUntouched();
@@ -425,8 +425,8 @@ describe("standard command: editing", () => {
     };
 
     it.each([
-      ["linked", ["billing", "api", "new"], "The update would also unlink 1 repository from Backend: new. Nothing was changed."],
-      ["unlinked", ["api"], "The update would link 1 repository to Backend again: billing. Nothing was changed."],
+      ["linked", ["billing", "api", "new"], "The update would also change which repositories use Backend: new. Nothing was changed."],
+      ["unlinked", ["api"], "The update would also change which repositories use Backend: billing. Nothing was changed."],
     ])("stops before publishing if a repository was %s", async (_name, repositories, message) => {
       meanwhile(() => { get(10).repositories = repositories; });
       expect(await fails("--disable-tools", "pylint", "-y")).toContain(message);
@@ -439,7 +439,7 @@ describe("standard command: editing", () => {
       meanwhile(() => { standards = [{ ...structuredClone(get(10)), id: 30 }]; });
       const message = await fails("--disable-tools", "pylint", "-y");
       expect(message).toContain(
-        "Your changes weren't saved. The draft was deleted before it was published, probably because someone else updated Backend. Run the command again.",
+        "Nothing was changed. Someone else deleted the draft, or published another one of the same coding standard. Run the command again.",
       );
       expect(message).not.toContain("couldn't be deleted");
       expect(standards.map((s) => s.id)).toEqual([30]);
@@ -659,7 +659,7 @@ describe("standard command: editing", () => {
         api.createCodingStandard.mockRejectedValue(error());
         const message = await fails("--disable-tools", "pylint", "-y");
         expect(message).toContain("Backend wasn't changed, but Codacy may have left a draft of it.");
-        expect(message).toContain("Run 'codacy standard gh test-org 10' to see its drafts.");
+        expect(message).toContain("Run 'codacy standards gh test-org --drafts' to check.");
         liveIsUntouched();
       },
     );
@@ -676,7 +676,7 @@ describe("standard command: editing", () => {
       api.updateCodingStandardToolConfiguration.mockRejectedValue(apiError(500, "Trouble"));
       api.deleteCodingStandard.mockRejectedValue(apiError(500, "Trouble"));
       expect(await fails("--disable-tools", "pylint", "-y")).toContain(
-        "The coding standard wasn't changed, but the draft with ID 20 couldn't be deleted.",
+        "Nothing was changed, but the draft with ID 20 couldn't be deleted. Run 'codacy standard gh test-org 20 --delete' to delete it.",
       );
     });
 
@@ -686,16 +686,37 @@ describe("standard command: editing", () => {
       liveIsUntouched();
     });
 
-    it("never deletes a draft that is live now", async () => {
+    it.each([
+      ["a 5xx", () => apiError(504, "Timed out")],
+      ["a network error", () => new Error("fetch failed")],
+      ["a 4xx", () => apiError(409, "Not a draft")],
+    ])("succeeds after %s on publish if the draft is live now", async (_name, error) => {
       const promote = api.promoteDraftCodingStandard.getMockImplementation()!;
       api.promoteDraftCodingStandard.mockImplementation((async (...args: Parameters<typeof promote>) => {
         await promote(...args);
-        throw apiError(409, "Not a draft");
+        throw error();
+      }) as any);
+      expect(await run("--disable-tools", "pylint", "-y")).toContain("Backend updated. New ID: 20 (was 10)");
+      expect(api.deleteCodingStandard).not.toHaveBeenCalled();
+    });
+
+    it("never deletes a draft that someone else published after a failed change", async () => {
+      api.updateCodingStandardToolConfiguration.mockImplementation((async () => {
+        await api.promoteDraftCodingStandard("gh", "test-org", 20);
+        throw apiError(409, "Cannot update non-draft standard");
       }) as any);
       expect(await fails("--disable-tools", "pylint", "-y")).toContain(
-        "Not a draft. The coding standard was published with ID 20.",
+        "Cannot update non-draft standard. The coding standard was published with ID 20.",
       );
       expect(api.deleteCodingStandard).not.toHaveBeenCalled();
+    });
+
+    it("explains a name in use, because the user didn't choose one", async () => {
+      api.createCodingStandard.mockRejectedValue(apiError(409, "The name Backend is already in use"));
+      expect(await fails("--disable-tools", "pylint", "-y")).toContain(
+        "Nothing was changed. Someone else just updated Backend, or another coding standard has the same name. Run 'codacy standards gh test-org' to check.",
+      );
+      liveIsUntouched();
     });
 
     it.each([["a 5xx", () => apiError(504, "Timed out")], ["a network error", () => new Error("fetch failed")]])(
@@ -703,7 +724,7 @@ describe("standard command: editing", () => {
       async (_name, error) => {
         api.promoteDraftCodingStandard.mockRejectedValue(error());
         const message = await fails("--disable-tools", "pylint", "-y");
-        expect(message).toContain("Codacy didn't confirm the update of Backend");
+        expect(message).toContain("Codacy didn't confirm that it published Backend");
         expect(message).toContain("codacy standard gh test-org 20");
         expect(api.deleteCodingStandard).not.toHaveBeenCalled();
       },

@@ -73,7 +73,7 @@ describe("standard command: deleting", () => {
     expect(output).toContain("Its repositories go back to their own settings for tools that no other coding standard covers.");
     expect(output).toContain("Repositories added from now on won't use it.");
     expect(output).toContain("Backend has 2 open drafts (IDs 11, 12). Codacy will delete them.");
-    expect(vi.mocked(confirmAction)).toHaveBeenCalledExactlyOnceWith("Delete Backend (ID 10)?");
+    expect(vi.mocked(confirmAction)).toHaveBeenCalledExactlyOnceWith("Delete Backend (ID 10)? This cannot be undone.");
     expect(deleted()).toEqual([10]);
     expect(output).toContain("Backend (ID 10) deleted.");
   });
@@ -87,11 +87,20 @@ describe("standard command: deleting", () => {
   });
 
   it.each(["11", "Old draft"])("deletes only the draft for %s", async (nameOrId) => {
+    api.getCodingStandard.mockResolvedValue({ data: { isDraft: true } } as any);
     const output = await run(nameOrId, "--delete");
     expect(output).toContain("This draft will be deleted permanently. No repository uses a draft.");
     expect(output).not.toContain("open draft");
     expect(vi.mocked(confirmAction).mock.calls[0][0]).toMatch(/^Delete the draft /);
     expect(deleted()).toEqual([nameOrId === "11" ? 11 : 14]);
+  });
+
+  it("doesn't delete a draft that someone published in the meantime", async () => {
+    api.getCodingStandard.mockResolvedValue({ data: standard(14, "Old draft") } as any);
+    expect(await fails("Old draft", "--delete")).toContain(
+      "Old draft (ID 14) is live now: someone published the draft. Nothing was deleted.",
+    );
+    expect(deleted()).toEqual([]);
   });
 
   it("deletes nothing in a dry run, also with -y", async () => {

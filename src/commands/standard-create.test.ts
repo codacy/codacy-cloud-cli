@@ -151,9 +151,6 @@ describe("standard command: creating", () => {
     api.listCodingStandardTools.mockImplementation((async (_p: string, _o: string, id: number) => ({
       data: Object.entries(get(id).tools).map(([tool, isEnabled]) => ({ codingStandardId: id, uuid: tool, isEnabled })),
     })) as any);
-    api.codingStandardToolPatternsOverview.mockResolvedValue({
-      data: { counts: { totalEnabled: 1, categories: [] } },
-    } as any);
     api.listCodingStandardRepositories.mockImplementation((async (_p: string, _o: string, id: number) => ({
       data: get(id).repositories.map((name) => ({ name })),
     })) as any);
@@ -318,40 +315,42 @@ describe("standard command: creating", () => {
       nothingWritten();
     });
 
-    it("deletes the copy when the rename fails", async () => {
-      api.createCodingStandard.mockRejectedValue(apiError(409, "The name Strict is already in use for the organization."));
-      expect(await createFails("--from-standard", "Backend", "-y")).toContain("The name Strict is already in use for the organization.");
-      nothingLeft();
-    });
-
-    it("deletes the copy and the draft when the publish is refused", async () => {
-      api.promoteDraftCodingStandard.mockRejectedValue(apiError(403, "No permission"));
-      expect(await createFails("--from-standard", "Backend", "-y")).toContain("No permission. Nothing was changed.");
-      nothingLeft();
-    });
-
-    it("says which copy is left when it can't be deleted", async () => {
-      api.createCodingStandard.mockRejectedValue(apiError(409, "In use"));
-      api.deleteCodingStandard.mockRejectedValue(apiError(500, "Trouble"));
+    it.each([
+      ["making the draft is refused", () => api.createCodingStandard.mockRejectedValue(apiError(403, "No permission")), "No permission."],
+      ["the publish is refused", () => api.promoteDraftCodingStandard.mockRejectedValue(apiError(403, "No permission")), "No permission. Nothing was changed."],
+    ])("keeps the copy and names it when %s", async (_name, breakRename, reason) => {
+      breakRename();
       expect(await createFails("--from-standard", "Backend", "-y")).toContain(
-        "In use. The copy Copy of Backend (ID 20) couldn't be deleted. Delete it in Codacy.",
+        `Codacy made the copy as Copy of Backend (ID 20), but didn't finish renaming it to Strict. ${reason}`,
       );
+      // Its draft is gone.
+      expect(standards.map((s) => s.name)).toEqual(["Backend", "AI Policy", "Copy of Backend"]);
     });
 
     it("deletes nothing when Codacy doesn't confirm the publish", async () => {
       api.promoteDraftCodingStandard.mockRejectedValue(apiError(504, "Timed out"));
-      const message = await createFails("--from-standard", "Backend", "-y");
-      expect(message).toContain("Codacy didn't confirm that Strict was created. Run 'codacy standard gh test-org 21' to check it.");
-      expect(message).toContain("you can delete Copy of Backend (ID 20) in Codacy.");
+      expect(await createFails("--from-standard", "Backend", "-y")).toContain("Run 'codacy standard gh test-org 21' to check it.");
       expect(api.deleteCodingStandard).not.toHaveBeenCalled();
     });
 
-    it("mentions the limit when the copy fails, because Codacy answers 500 for it", async () => {
+    it("passes on the reason when Codacy refuses the copy", async () => {
+      const limit = "You've reached the limit of 30 coding standards. Consider editing an existing coding standard instead.";
+      api.duplicateCodingStandard.mockRejectedValue(apiError(409, limit));
+      expect(await createFails("--from-standard", "Backend", "-y")).toContain(limit);
+      nothingLeft();
+    });
+
+    it("says that a copy can be left after a 5xx", async () => {
       api.duplicateCodingStandard.mockRejectedValue(apiError(500, "Failed to duplicate standard 10"));
       expect(await createFails("--from-standard", "Backend", "-y")).toContain(
-        "Failed to duplicate standard 10. Your organization may have reached its limit of coding standards.",
+        "Failed to duplicate standard 10. Codacy may have left a copy of Backend. Run 'codacy standards gh test-org' to check.",
       );
-      nothingLeft();
+    });
+
+    it("doesn't list a tool that no longer supports its languages", async () => {
+      get(10).tools[ESLINT] = true;
+      expect(await create("--from-standard", "Backend", "-y")).toMatch(/Tools that are on\s+1: Bandit/);
+      expect(get(21).tools[ESLINT]).toBeUndefined();
     });
   });
 
@@ -406,7 +405,7 @@ describe("standard command: creating", () => {
     it("deletes nothing when the publish isn't confirmed", async () => {
       api.promoteDraftCodingStandard.mockRejectedValue(new Error("fetch failed"));
       expect(await createFails("--languages", "Python", "-y")).toContain(
-        "Codacy didn't confirm that Strict was created: fetch failed. Run 'codacy standard gh test-org 20' to check it.",
+        "Codacy didn't confirm that it published Strict: fetch failed. Run 'codacy standard gh test-org 20' to check it.",
       );
       expect(api.deleteCodingStandard).not.toHaveBeenCalled();
     });

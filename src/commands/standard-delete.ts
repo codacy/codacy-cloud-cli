@@ -46,7 +46,7 @@ export async function deleteStandard(
     dryRun,
     skipConfirmation: Boolean(options.skipConfirmation),
     isEmpty: false,
-    question: `Delete ${isDraft ? "the draft " : ""}${name} (ID ${standard.id})?`,
+    question: `Delete ${isDraft ? "the draft " : ""}${name} (ID ${standard.id})? This cannot be undone.`,
     print: (print) => printDelete(plan, print),
     report,
   });
@@ -72,7 +72,11 @@ async function planDelete({ provider, organization }: Org, nameOrId: string): Pr
   };
 }
 
-async function sendDelete({ provider, organization }: Org, { id, name }: CodingStandard): Promise<void> {
+async function sendDelete({ provider, organization }: Org, { id, name, isDraft }: CodingStandard): Promise<void> {
+  // Publishing keeps the ID, so the draft can be a live standard by now.
+  if (isDraft && !(await CodingStandardsService.getCodingStandard(provider, organization, id)).data.isDraft) {
+    throw new Error(`${sanitizeText(name)} (ID ${id}) is live now: someone published the draft. Nothing was deleted.`);
+  }
   try {
     await CodingStandardsService.deleteCodingStandard(provider, organization, id);
   } catch (err) {

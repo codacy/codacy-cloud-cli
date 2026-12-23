@@ -32,10 +32,12 @@ import {
   formatNameList,
   printStandardHeader,
   refuseDraft,
+  refuseInBoth,
   resolveStandard,
   standardJson,
   withCount,
 } from "../utils/coding-standards";
+import type { EditRequest } from "../utils/coding-standard-edit";
 import {
   Changes,
   Org,
@@ -52,19 +54,12 @@ import { ApiError } from "../api/client/core/ApiError";
 import type { ConfiguredParameter } from "../api/client/models/ConfiguredParameter";
 import type { CodingStandard } from "../api/client/models/CodingStandard";
 
-interface Options {
+interface Options extends EditRequest {
   create?: string;
   fromRepository?: string;
   fromStandard?: string;
   delete?: boolean;
   tool?: string;
-  rename?: string;
-  languages?: string[];
-  enableTools?: string[];
-  disableTools?: string[];
-  enablePatterns?: string[];
-  disablePatterns?: string[];
-  parameter?: ConfiguredParameter[];
   linkRepos?: string[];
   unlinkRepos?: string[];
   setDefault?: boolean;
@@ -494,12 +489,7 @@ async function planUpdate(
     resolveRepositories(provider, organization, linkRequested),
     resolveRepositories(provider, organization, unlinkRequested),
   ]);
-  const inBoth = link.filter((r) => unlink.includes(r));
-  if (inBoth.length > 0) {
-    throw new Error(
-      `--link-repos and --unlink-repos both name ${allNames(inBoth)}.`,
-    );
-  }
+  refuseInBoth("--link-repos and --unlink-repos", link, unlink);
 
   const linked = new Set(linkedNow);
   const isDefault = options.setDefault

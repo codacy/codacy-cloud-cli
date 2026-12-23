@@ -103,6 +103,17 @@ export function refuseDraft(standard: CodingStandard): void {
   );
 }
 
+/** @param flags the two flags, for the error */
+export function refuseInBoth(
+  flags: string,
+  a: string[],
+  b: string[],
+  nameOf = (item: string) => item,
+): void {
+  const inBoth = a.filter((item) => b.includes(item));
+  if (inBoth.length > 0) throw new Error(`${flags} both name ${allNames(inBoth.map(nameOf))}.`);
+}
+
 // Every page: the linked repositories are what a standard reaches.
 export async function fetchStandardRepositories(
   provider: string,
