@@ -289,7 +289,7 @@ describe("standard command: editing tools and patterns", () => {
 
   describe("what Codacy would ignore or drop without an error", () => {
     it.each([
-      ["patterns", ["--enable-pattern", "Bandit_B101,Bandit_B1,bandit_b101"], "Patterns not found in Backend: Bandit_B1, bandit_b101."],
+      ["patterns", ["--enable-pattern", "Bandit_B101,Bandit_B1,bandit_b101"], "Patterns not found in Backend: Bandit_B1, bandit_b101. Pattern IDs are case-sensitive. To find them, run 'codacy patterns gh test-org <repository> <tool> --search <text>'."],
       ["tools", ["--enable-tool", "nope"], 'Tool "nope" not found.'],
       ["tool UUIDs", ["--disable-tool", uuid(9)], `Tool not found: ${uuid(9)}.`],
       ["parameters", ["--enable-pattern", "Bandit_B102", "-p", "maximum=8"], "Bandit_B102 has no parameter named maximum. Its parameters are: max, min."],

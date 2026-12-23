@@ -108,7 +108,12 @@ Examples:
   $ codacy standard gh my-org "Backend" --enable-pattern Lizard_nloc-medium --parameter threshold=80
   $ codacy standard gh my-org "Backend" --link-repos api,billing --dry-run
   $ codacy standard gh my-org "Backend" --link-repos api --unlink-repos web
-  $ codacy standard gh my-org "Backend" --set-default -y`,
+  $ codacy standard gh my-org "Backend" --set-default -y
+
+Find pattern IDs:
+  $ codacy standard gh my-org "Backend" --tool bandit             # patterns that are on in the coding standard
+  $ codacy patterns gh my-org my-repo bandit --search assert      # all patterns of a tool, through a repository
+  $ codacy issue gh my-org my-repo 12345                          # the pattern behind an issue`,
     )
     .action(async function (
       this: Command,
