@@ -1,4 +1,5 @@
 import ansis from "ansis";
+import pluralize from "pluralize";
 import { formatExactCount } from "./formatting";
 import { ToolCatalog } from "./ignore-rules";
 import { confirmAction } from "./prompt";
@@ -252,9 +253,25 @@ export function printStandardHeader(
   );
 }
 
+/** Codacy deletes these drafts too, and someone may still need them. */
+export function printDraftWarning(
+  name: string,
+  draftIds: number[],
+  action: string,
+  print: (text: string) => void,
+): void {
+  if (draftIds.length === 0) return;
+  const isOne = draftIds.length === 1;
+  print(
+    ansis.yellow(
+      `${sanitizeText(name)} has ${pluralize("open draft", draftIds.length, true)} (${isOne ? "ID" : "IDs"} ${draftIds.join(", ")}). ${action} will delete ${isOne ? "it" : "them"}.\n`,
+    ),
+  );
+}
+
 /** Prints the JSON document of a change. `extra` says how it ended. */
 export const planReporter =
-  (standard: CodingStandard, dryRun: boolean, plan: object) =>
+  (standard: Partial<Pick<CodingStandard, "id" | "name">>, dryRun: boolean, plan: object) =>
   (extra: object = {}): void =>
     printJson({
       standard: pickDeep(standard, ["id", "name"]),

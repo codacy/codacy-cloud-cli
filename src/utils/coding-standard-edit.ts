@@ -72,7 +72,7 @@ export interface Edits extends Settings {
   patterns: PatternChange[];
 }
 
-interface ToolName {
+export interface ToolName {
   uuid: string;
   name: string;
 }
@@ -171,7 +171,7 @@ export const isEmptyEdit = ({ name, languages, tools, patterns }: Edits): boolea
   name === undefined && languages === undefined && tools.length + patterns.length === 0;
 
 /** Codacy adds to a draft every tool that supports one of its languages. */
-const supports = (tool: Tool, languages: string[]): boolean =>
+export const supports = (tool: Tool, languages: string[]): boolean =>
   tool.languages.some((l) => languages.includes(l));
 
 /** Check the new name and languages, and leave out what is already in place. */
@@ -183,16 +183,10 @@ function planSettings(
 ): { target: EditPlan["target"]; changes: Settings; unchanged: Settings } {
   const name = request.rename ?? standard.name;
   const languages = request.languages
-    ? resolveLanguages(request.languages, standard, catalog)
+    ? resolveLanguages(request.languages, catalog, standard.languages)
     : standard.languages;
 
-  // Codacy refuses this too, but only on the real update.
-  const other = standards.find(
-    (s) => !s.isDraft && s.id !== standard.id && normalizeName(s.name) === normalizeName(name),
-  );
-  if (request.rename !== undefined && other) {
-    throw new Error(`Another coding standard is already named ${sanitizeText(other.name)} (ID ${other.id}).`);
-  }
+  if (request.rename !== undefined) refuseNameInUse(standards, name, standard.id);
 
   const add = languages.filter((l) => !standard.languages.includes(l));
   const remove = standard.languages.filter((l) => !languages.includes(l));
@@ -213,15 +207,25 @@ function planSettings(
   };
 }
 
+/** Codacy refuses this too, but only on the real update. Drafts don't count. */
+export function refuseNameInUse(standards: CodingStandard[], name: string, ownId?: number): void {
+  const other = standards.find(
+    (s) => !s.isDraft && s.id !== ownId && normalizeName(s.name) === normalizeName(name),
+  );
+  if (other) {
+    throw new Error(`Another coding standard is already named ${sanitizeText(other.name)} (ID ${other.id}).`);
+  }
+}
+
 /** Codacy accepts an unknown language without an error, so match every name. */
-function resolveLanguages(
+export function resolveLanguages(
   requested: string[],
-  standard: CodingStandard,
   catalog: Map<string, Tool>,
+  current: string[] = [],
 ): string[] {
   // An older standard can have languages that no tool supports now. They can stay.
   const supported = [...new Set([...catalog.values()].flatMap((t) => t.languages))];
-  const known = new Map([...supported, ...standard.languages].map((l) => [l.toLowerCase(), l]));
+  const known = new Map([...supported, ...current].map((l) => [l.toLowerCase(), l]));
   const unknown = requested.filter((l) => !known.has(l.toLowerCase()));
   if (unknown.length > 0) {
     throw new Error(
@@ -258,7 +262,7 @@ function planNewTools(
 }
 
 /** On or off, for every tool the standard has an entry for. */
-async function fetchToolStates(
+export async function fetchToolStates(
   provider: string,
   organization: string,
   standardId: number,
@@ -549,7 +553,7 @@ export async function applyEdit(
 }
 
 /** After an error the publish can still have worked. The draft is then live. */
-async function publishDraft(
+export async function publishDraft(
   provider: string,
   organization: string,
   draftId: number,
@@ -569,7 +573,7 @@ async function publishDraft(
 }
 
 /** Only a 4xx says that Codacy refused. After a timeout or a 5xx, it can still have worked. */
-const isRefusal = (err: unknown): boolean =>
+export const isRefusal = (err: unknown): boolean =>
   err instanceof ApiError && err.status >= 400 && err.status < 500;
 
 async function createDraft(
@@ -681,9 +685,9 @@ async function checkDraft(
   }
 }
 
-const reasonOf = (err: unknown): string => sanitizeText(errorReason(err)).replace(/\.$/, "");
+export const reasonOf = (err: unknown): string => sanitizeText(errorReason(err)).replace(/\.$/, "");
 
-/** Delete the draft this edit made, and say what is left in the error. */
+/** Delete the draft this command made, and say what is left in the error. */
 async function afterDiscarding(
   provider: string,
   organization: string,
@@ -707,7 +711,7 @@ async function afterDiscarding(
       );
     }
     return new Error(
-      `${reason}. Nothing was changed, but the draft with ID ${draftId} couldn't be deleted.`,
+      `${reason}. Nothing was changed, but the draft with ID ${draftId} couldn't be deleted. Run 'codacy standard ${sanitizeText(provider)} ${sanitizeText(organization)} ${draftId} --delete' to delete it.`,
     );
   }
 }
