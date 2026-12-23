@@ -593,8 +593,8 @@ async function createDraft(
     return data.id;
   } catch (err) {
     const list = `codacy standards ${sanitizeText(provider)} ${sanitizeText(organization)}`;
-    // Codacy only says that the name is in use, but the user didn't choose one.
-    if (err instanceof ApiError && err.status === 409) {
+    // Codacy only says that the name is in use, which doesn't help if the edit keeps it.
+    if (err instanceof ApiError && err.status === 409 && target.name === name) {
       throw new Error(
         `Nothing was changed. Someone else just updated ${sanitizeText(name)}, or another coding standard has the same name. Run '${list}' to check.`,
       );

@@ -317,11 +317,12 @@ describe("standard command: creating", () => {
 
     it.each([
       ["making the draft is refused", () => api.createCodingStandard.mockRejectedValue(apiError(403, "No permission")), "No permission."],
+      ["someone else just took the name", () => api.createCodingStandard.mockRejectedValue(apiError(409, "The name Strict is already in use")), "The name Strict is already in use."],
       ["the publish is refused", () => api.promoteDraftCodingStandard.mockRejectedValue(apiError(403, "No permission")), "No permission. Nothing was changed."],
     ])("keeps the copy and names it when %s", async (_name, breakRename, reason) => {
       breakRename();
       expect(await createFails("--from-standard", "Backend", "-y")).toContain(
-        `Codacy made the copy as Copy of Backend (ID 20), but didn't finish renaming it to Strict. ${reason}`,
+        `Codacy made the copy as Copy of Backend (ID 20), but didn't finish renaming it to Strict. ${reason} If the copy is still there, run 'codacy standard gh test-org 20 --rename "Strict"' to finish.`,
       );
       // Its draft is gone.
       expect(standards.map((s) => s.name)).toEqual(["Backend", "AI Policy", "Copy of Backend"]);

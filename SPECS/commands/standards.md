@@ -211,7 +211,7 @@ is on. The request must leave out every `enabled` field, or the API answers 500.
 
 | When | What happens |
 |---|---|
-| Making the draft answers 409 | The name is in use: someone else just published an update, or two live standards share the name. The error says both |
+| Making the draft answers 409 | The name is in use. With `--rename`, the API's reason is printed. Without it, someone else just published an update, or two live standards share the name, and the error says so |
 | Making the draft answers 5xx, or nothing | Codacy may have left a draft. The error says how to check |
 | Before the publish | The draft is deleted. The live standard wasn't touched |
 | The publish answers with an error, or nothing | The standard is read again. If it is live, the publish worked and the command succeeds |
@@ -261,7 +261,7 @@ so Codacy reports the repositories that it couldn't link.
 | Codacy refuses to make the draft or the copy (4xx) | Nothing was made. The API's reason is printed |
 | Making the draft or the copy answers 5xx, or nothing | Codacy may have left one. The error says how to check |
 | The publish fails | As in an edit (`publishDraft`) |
-| The rename of a copy fails | The copy stays under the name Codacy gave it, as in the app. The error gives its name and ID |
+| The rename of a copy fails | The copy stays under the name Codacy gave it, as in the app. The error gives its name and ID, and the command that finishes the rename |
 | Linking or the default setting fails | The standard stays. The error gives its ID and says what is missing |
 
 ### Finding a standard
@@ -297,8 +297,8 @@ Names matter because an edited standard gets a new ID.
 
 ## Tests
 
-`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (77) +
-`standard-create.test.ts` (44) + `coding-standards.test.ts` (11) + 5 refusal cases in
-`repository-token-refusals.test.ts` = 201. `standard-edit.test.ts` and
+`standards.test.ts` (10) + `standard.test.ts` (54) + `standard-edit.test.ts` (78) +
+`standard-create.test.ts` (45) + `coding-standards.test.ts` (11) + 5 refusal cases in
+`repository-token-refusals.test.ts` = 203. `standard-edit.test.ts` and
 `standard-create.test.ts` run against a fake that keeps state and copies what Codacy
 does by itself in a draft.
