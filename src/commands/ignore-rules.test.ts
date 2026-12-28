@@ -1,13 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Command } from "commander";
 import { registerIgnoreRulesCommand } from "./ignore-rules";
+import { IgnoreRulesService } from "../api/client/services/IgnoreRulesService";
 import { RepositoryService } from "../api/client/services/RepositoryService";
 import { ToolsService } from "../api/client/services/ToolsService";
 import { ApiError } from "../api/client/core/ApiError";
 import { AddIgnoreRulesBody } from "../api/client/models/AddIgnoreRulesBody";
 import * as prompt from "../utils/prompt";
 
+vi.mock("../api/client/services/IgnoreRulesService");
 vi.mock("../api/client/services/RepositoryService");
+vi.mock("../utils/git-remote", () => ({
+  detectRepoContext: vi.fn(() => ({ provider: "gh", organization: "auto-org", repository: "auto-repo" })),
+}));
 vi.mock("../api/client/services/ToolsService");
 vi.mock("../utils/credentials", () => ({ loadCredentials: vi.fn(() => null) }));
 vi.spyOn(console, "log").mockImplementation(() => {});
@@ -172,6 +177,19 @@ describe("ignore-rules command", () => {
       expect(output()).toContain("Scope");
       expect(row("docs/**")).toContain("repository");
       expect(row("org/**")).toContain("organization");
+    });
+
+    it("suggests ignore-rule only when a listed rule has an ID", async () => {
+      mockListing([rule({ id: undefined, path: "org/**", scope: "organization" })]);
+      await run();
+      expect(output()).not.toContain("codacy ignore-rule ");
+      expect(output()).toContain("use --organization-rules instead of a repository");
+
+      vi.mocked(console.log).mockClear();
+      mockListing([rule()]);
+      await run();
+      expect(output()).toContain("codacy ignore-rule gh test-org test-repo <id>");
+      expect(output()).not.toContain("--organization-rules");
     });
 
     it("filters by scope", async () => {
@@ -660,5 +678,185 @@ describe("ignore-rules command", () => {
     await run();
 
     expect(output()).toContain("docs/**");
+  });
+
+  describe("--organization-rules", () => {
+    const runOrg = (...args: string[]) =>
+      createProgram().parseAsync(["node", "test", "ignore-rules", "gh", "test-org", "--organization-rules", ...args]);
+    const orgRule = (overrides: Record<string, unknown> = {}) =>
+      rule({ id: 87, path: "vendor/**", scope: "organization", matchedFiles: undefined, ...overrides });
+    const mockOrgListing = (...pages: unknown[][]) =>
+      pages.forEach((data, i) =>
+        vi.mocked(IgnoreRulesService.listOrganizationIgnoreRules).mockResolvedValueOnce({
+          data,
+          pagination: i < pages.length - 1 ? { cursor: `c${i + 1}` } : {},
+        } as any),
+      );
+    const refusal = (error: string, message: string) => ({
+      successful: [],
+      failed: [{ path: "vendor/**", type: "glob", error, message }],
+    });
+
+    beforeEach(() => {
+      vi.mocked(IgnoreRulesService.listOrganizationIgnoreRules).mockReset();
+      vi.mocked(IgnoreRulesService.listOrganizationIgnoreRuleTools).mockResolvedValue({
+        data: [{ uuid: ESLINT, name: "ESLint" }, { uuid: PMD, name: "PMD" }],
+      } as any);
+    });
+
+    afterEach(() => {
+      for (const operation of [
+        RepositoryService.listRepositoryIgnoreRules,
+        RepositoryService.addRepositoryIgnoreRules,
+        RepositoryService.updateRepositoryIgnoreRule,
+        RepositoryService.deleteRepositoryIgnoreRules,
+      ]) {
+        expect(operation).not.toHaveBeenCalled();
+      }
+    });
+
+    it("lists every page with the filters, and how to change a rule", async () => {
+      mockOrgListing([orgRule()], [orgRule({ id: 88, path: "gen/**", tools: [ESLINT] })]);
+
+      await runOrg("--search", "n", "--sources", "user", "--tools", "eslint");
+
+      const calls = vi.mocked(IgnoreRulesService.listOrganizationIgnoreRules).mock.calls;
+      expect(calls).toEqual([
+        ["gh", "test-org", undefined, 100, "n", ["user"], undefined, [ESLINT]],
+        ["gh", "test-org", "c1", 100, "n", ["user"], undefined, [ESLINT]],
+      ]);
+      const out = output();
+      expect(out).toContain("Ignore rules for the organization test-org — Found 2 rules");
+      expect(out).toContain("ESLint");
+      expect(out).not.toContain("Scope");
+      expect(out).not.toContain("Files");
+      expect(out).toContain("codacy ignore-rule gh test-org <id> --organization-rules");
+    });
+
+    it("prints JSON with IDs and no configuration file fields", async () => {
+      mockOrgListing([orgRule({ tools: [PMD] })]);
+
+      await runOrg("--output", "json");
+
+      expect(jsonOutput()).toEqual({
+        rules: [
+          {
+            id: 87,
+            path: "vendor/**",
+            type: "glob",
+            source: "user",
+            scope: "organization",
+            tools: [{ uuid: PMD, name: "PMD" }],
+            reason: "Documentation",
+            createdAt: "2026-11-02T10:00:00Z",
+            createdByName: "Jane Doe",
+          },
+        ],
+      });
+    });
+
+    it("takes the organization from the git remote", async () => {
+      mockOrgListing([]);
+
+      await createProgram().parseAsync(["node", "test", "ignore-rules", "--organization-rules"]);
+
+      expect(vi.mocked(IgnoreRulesService.listOrganizationIgnoreRules).mock.calls[0].slice(0, 2)).toEqual(["gh", "auto-org"]);
+      expect(errors()).toContain("Using gh / auto-org (from git remote)");
+    });
+
+    it.each([false, true])("adds rules (dry run: %s)", async (dryRun) => {
+      vi.mocked(IgnoreRulesService.addOrganizationIgnoreRules).mockResolvedValue({
+        successful: [orgRule({ id: dryRun ? undefined : 87 })],
+        failed: [],
+      } as any);
+
+      await runOrg("--add", "vendor/**", "--tools", "eslint", "--reason", "Vendored", ...(dryRun ? ["--dry-run"] : []));
+
+      expect(IgnoreRulesService.addOrganizationIgnoreRules).toHaveBeenCalledWith(
+        "gh",
+        "test-org",
+        { rules: [{ path: "vendor/**", type: "glob", tools: [ESLINT], reason: "Vendored" }] },
+        dryRun,
+      );
+      expect(output()).toContain(dryRun ? "1 ignore rule would be added." : "1 ignore rule added.");
+      expect(output().includes("applies this on its next analysis")).toBe(!dryRun);
+    });
+
+    it("succeeds when an existing rule covers the tools", async () => {
+      vi.mocked(IgnoreRulesService.addOrganizationIgnoreRules).mockResolvedValue(refusal("AlreadyExists", "Exists.") as any);
+      mockOrgListing([orgRule()]);
+
+      await runOrg("--add", "vendor/**");
+
+      expect(output()).toContain("Already on Codacy as rule 87.");
+      expect(process.exitCode).toBeUndefined();
+    });
+
+    it("fails when an existing rule is for other tools, with the command that changes it", async () => {
+      vi.mocked(IgnoreRulesService.addOrganizationIgnoreRules).mockResolvedValue(refusal("AlreadyExists", "Exists.") as any);
+      mockOrgListing([orgRule({ tools: [ESLINT] })]);
+
+      await runOrg("--add", "vendor/**");
+
+      expect(output()).toContain("codacy ignore-rule 87 --organization-rules --tools <tools>");
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("deletes the rules that match after a question that names the impact", async () => {
+      const confirm = vi.spyOn(prompt, "confirmAction").mockResolvedValue(true);
+      mockOrgListing([orgRule()]);
+
+      await runOrg("--search", "vendor", "--delete");
+
+      expect(confirm).toHaveBeenCalledWith(
+        "Delete 1 ignore rule in the organization test-org? This affects every repository of the organization. This cannot be undone.",
+      );
+      expect(IgnoreRulesService.deleteOrganizationIgnoreRules).toHaveBeenCalledWith("gh", "test-org", { ids: [87] });
+      expect(output()).toContain("Deleted 1 ignore rule in the organization test-org.");
+    });
+
+    it("changes nothing when the question is declined, or on a dry run", async () => {
+      vi.spyOn(prompt, "confirmAction").mockResolvedValue(false);
+      mockOrgListing([orgRule()]);
+      await runOrg("--delete");
+      mockOrgListing([orgRule()]);
+      await runOrg("--delete", "--dry-run");
+
+      expect(IgnoreRulesService.deleteOrganizationIgnoreRules).not.toHaveBeenCalled();
+    });
+
+    it("removes tools from the rules with --tools --delete", async () => {
+      mockOrgListing([orgRule({ tools: [ESLINT, PMD] }), orgRule({ id: 88, path: "gen/**" })]);
+      vi.mocked(IgnoreRulesService.updateOrganizationIgnoreRule).mockResolvedValue({ data: orgRule({ tools: [PMD] }) } as any);
+
+      await runOrg("--tools", "eslint", "--delete", "-y");
+
+      expect(IgnoreRulesService.updateOrganizationIgnoreRule).toHaveBeenCalledExactlyOnceWith("gh", "test-org", 87, { tools: [PMD] });
+      expect(IgnoreRulesService.deleteOrganizationIgnoreRules).not.toHaveBeenCalled();
+      expect(output()).toContain("codacy ignore-rule <id> --organization-rules --tools <tools>");
+    });
+
+    it.each([
+      [["--scope", "organization"], "--scope filters a repository's list"],
+      [["--add", "a/**", "--source", "autoconfig"], "--source doesn't apply to --organization-rules."],
+      [["--sources", "default"], "Codacy defaults aren't organization rules."],
+    ])("refuses %j before any request", async (args, message) => {
+      expectExit();
+
+      await expect(runOrg(...args)).rejects.toThrow("process.exit called");
+
+      expect(errors()).toContain(message);
+      expect(IgnoreRulesService.listOrganizationIgnoreRules).not.toHaveBeenCalled();
+      expect(IgnoreRulesService.addOrganizationIgnoreRules).not.toHaveBeenCalled();
+    });
+
+    it("refuses a repository argument", async () => {
+      expectExit();
+
+      await expect(run("--organization-rules", "--delete", "-y")).rejects.toThrow("process.exit called");
+
+      expect(errors()).toContain("It takes an organization and no repository.");
+      expect(IgnoreRulesService.listOrganizationIgnoreRules).not.toHaveBeenCalled();
+    });
   });
 });

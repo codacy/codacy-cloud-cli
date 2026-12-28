@@ -567,12 +567,19 @@ the parts that constrain future edits:
 
 ## ignore-rules / ignore-rule commands (`ignore-rules.ts`, `ignore-rule.ts`)
 
-A repository's ignore rules. Full design in
+The ignore rules of a repository, or of an organization with `--organization-rules`. Full design in
 [`SPECS/commands/ignore-rules.md`](../../SPECS/commands/ignore-rules.md). The
 parts that constrain future edits:
 
-- **Both token kinds, no guard.** All five ignore rules operations are on the
-  repository-token whitelist. Don't add a guard unless the whitelist changes.
+- **Both token kinds on a repository, account token only with
+  `--organization-rules`.** The five repository operations are on the
+  repository-token whitelist and the organization ones aren't. `resolveRuleTarget`
+  has the guard.
+- **Call the API through `RuleTarget`** (`utils/ignore-rule-target.ts`), never a
+  service directly, so both modes keep the same behavior. Changes read `listOwn`,
+  which returns only rules that can be changed there.
+- **`--organization-rules` refuses a repository argument.** Don't ignore it: the
+  change would reach every repository when the user named one.
 - **Verbs are flags, scopes are filters.** `ignore-rules --delete` acts on what
   `--search`, `--sources` and `--tools` match, as `issues --ignore` does. Single
   rules go through `ignore-rule <id>`. Don't add nested subcommands.
@@ -586,7 +593,7 @@ parts that constrain future edits:
   Deletes and the single-rule lookup fetch only `user` and `autoconfig`.
 - **Organization rules are read-only in a repository.** The list returns them with
   `scope` `organization` and no ID. Deletes, the single-rule lookup and
-  `checkExisting` ask for `scope` `repository`.
+  `checkExisting` ask for `scope` `repository`, through `listOwn`.
 - **`AlreadyExists` is only a success when the stored rule covers the tools.**
   The API keys it on path and type alone, so `checkExisting` reads the stored
   rules and compares tools. Adding the same rule twice must exit 0, and a rule

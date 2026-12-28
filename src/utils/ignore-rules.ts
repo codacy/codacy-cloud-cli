@@ -3,10 +3,12 @@ import { InvalidArgumentError } from "commander";
 import { IgnoreRule } from "../api/client/models/IgnoreRule";
 import { IgnoreRuleScope } from "../api/client/models/IgnoreRuleScope";
 import { IgnoreRuleSource } from "../api/client/models/IgnoreRuleSource";
+import { IgnoreRuleToolListResponse } from "../api/client/models/IgnoreRuleToolListResponse";
 import { IgnoreRuleType } from "../api/client/models/IgnoreRuleType";
 import { NewIgnoreRuleSource } from "../api/client/models/NewIgnoreRuleSource";
 import { Tool } from "../api/client/models/Tool";
 import { ApiError } from "../api/client/core/ApiError";
+import { IgnoreRulesService } from "../api/client/services/IgnoreRulesService";
 import { RepositoryService } from "../api/client/services/RepositoryService";
 import { fetchAllTools } from "./import-config";
 import { resolveToolUuids } from "./formatting";
@@ -120,7 +122,8 @@ export interface IgnoreRuleFilters {
 }
 
 export interface IgnoreRuleListing {
-  hasCodacyConfigurationFile: boolean;
+  // Absent for an organization.
+  hasCodacyConfigurationFile?: boolean;
   hiddenDefaultsCount?: number;
   rules: IgnoreRule[];
 }
@@ -157,40 +160,33 @@ export async function fetchIgnoreRules(
   return { hasCodacyConfigurationFile, hiddenDefaultsCount, rules };
 }
 
-// No single-rule GET exists, so this searches the listing.
-export async function fetchIgnoreRule(
+// Every page of the organization's own rules, which carry their IDs.
+export async function fetchOrganizationIgnoreRules(
   provider: string,
   organization: string,
-  repository: string,
-  id: number,
-): Promise<{ rule: IgnoreRule; hasCodacyConfigurationFile: boolean }> {
-  const listing = await fetchIgnoreRules(provider, organization, repository, {
-    sources: ["user", "autoconfig"],
-    scope: "repository",
-  });
-  const rule = listing.rules.find((r) => r.id === id);
-  if (!rule) {
-    throw new Error(
-      `Ignore rule ${id} not found in ${repository}. Run 'codacy ignore-rules' to see the IDs.`,
+  filters: IgnoreRuleFilters = {},
+): Promise<IgnoreRuleListing> {
+  const rules: IgnoreRule[] = [];
+  let cursor: string | undefined;
+  do {
+    const response = await IgnoreRulesService.listOrganizationIgnoreRules(
+      provider,
+      organization,
+      cursor,
+      100,
+      filters.search,
+      filters.sources,
+      undefined,
+      filters.tools,
     );
-  }
-  return { rule, hasCodacyConfigurationFile: listing.hasCodacyConfigurationFile };
+    rules.push(...response.data);
+    cursor = response.pagination?.cursor;
+  } while (cursor);
+  return { rules };
 }
 
-export async function fetchRuleToolNames(
-  provider: string,
-  organization: string,
-  repository: string,
-): Promise<Map<string, string>> {
-  const response = await RepositoryService.listRepositoryIgnoreRuleTools(
-    provider,
-    organization,
-    repository,
-  );
-  return new Map(
-    response.data.filter((t) => t.name !== undefined).map((t) => [t.uuid, t.name as string]),
-  );
-}
+export const toolNameMap = (response: IgnoreRuleToolListResponse): Map<string, string> =>
+  new Map(response.data.filter((t) => t.name !== undefined).map((t) => [t.uuid, t.name as string]));
 
 export const isConfigurationFileConflict = (err: unknown) =>
   err instanceof ApiError && err.status === 409;
@@ -229,9 +225,10 @@ function filesCell(rule: IgnoreRule): string {
   return rule.matchedFiles === 0 ? ansis.yellow("0") : String(rule.matchedFiles);
 }
 
-export function rulesTable(rules: IgnoreRule[], names: Map<string, string>): string {
+// An organization's own rules all have the same scope and no file count, so those columns are left out.
+export function rulesTable(rules: IgnoreRule[], names: Map<string, string>, organizationMode = false): string {
   const table = createTable({
-    head: ["ID", "Path", "Type", "Tools", "Source", "Scope", "Files", "Reason", "Added"],
+    head: ["ID", "Path", "Type", "Tools", "Source", ...(organizationMode ? [] : ["Scope", "Files"]), "Reason", "Added"],
   });
   for (const rule of rules) {
     table.push([
@@ -240,8 +237,7 @@ export function rulesTable(rules: IgnoreRule[], names: Map<string, string>): str
       rule.type,
       toolsCell(rule.tools, names),
       rule.source,
-      rule.scope,
-      filesCell(rule),
+      ...(organizationMode ? [] : [rule.scope, filesCell(rule)]),
       rule.reason ? sanitizeText(rule.reason) : dash(),
       addedCell(rule),
     ]);
@@ -257,7 +253,8 @@ export function printRuleCard(rule: IgnoreRule, names: Map<string, string>): voi
     ["Tools", toolsCell(rule.tools, names)],
     ["Source", rule.source],
     ["Scope", rule.scope],
-    ["Matched files", filesCell(rule)],
+    // The API counts files for a repository only.
+    ...(rule.scope === "organization" ? [] : [["Matched files", filesCell(rule)] as [string, string]]),
     ["Reason", rule.reason ? sanitizeText(rule.reason) : dash()],
     ["Added", addedCell(rule)],
   ];

@@ -1,6 +1,6 @@
 # `ignore-rules` / `ignore-rule`
 
-Status: ✅ Done — [OD-1389](https://linear.app/codacy/issue/OD-1389/cloud-cli-add-crud-ignore-rules-commands). Organization rules: [OD-1476](https://linear.app/codacy/issue/OD-1476), repository side done, managing them pending.
+Status: ✅ Done — [OD-1389](https://linear.app/codacy/issue/OD-1389/cloud-cli-add-crud-ignore-rules-commands). Organization rules: [OD-1476](https://linear.app/codacy/issue/OD-1476).
 
 A repository's ignore rules: the paths and globs Codacy leaves out of analysis,
 for every tool or for some. Until these commands, the CLI could only add rules
@@ -23,16 +23,45 @@ All five operations are in the generated client from codacy-api 58.24.3
 `ToolsService.listTools` (unauthenticated) resolves tool names given to
 `--tools`, as `issues`, `tool` and `patterns` do.
 
+With `--organization-rules` the same five steps use `IgnoreRulesService`:
+`listOrganizationIgnoreRules`, `listOrganizationIgnoreRuleTools`,
+`addOrganizationIgnoreRules`, `updateOrganizationIgnoreRule` and
+`deleteOrganizationIgnoreRules`.
+
 ## Tokens
 
-**Both token kinds, every mode.** All five operations are on the
-repository-token whitelist ([repository-tokens.md](../repository-tokens.md)),
-so both commands call `resolveAuth(this)` with no guard.
+**On a repository, both token kinds.** All five operations are on the
+repository-token whitelist ([repository-tokens.md](../repository-tokens.md)), so
+there is no guard. **With `--organization-rules`, account token only.** None of
+the organization operations is on the whitelist, so a repository token is refused
+before any request and before the git remote is read.
+
+## Organization rules (`-O, --organization-rules`)
+
+Both commands work on the organization's own rules instead of a repository's.
+The arguments are then `[provider] [organization]`, plus `<ruleId>` for
+`ignore-rule`, and the organization comes from the git remote when left out. A
+repository argument is refused, so a command meant for one repository can't
+change them all. The flag is explicit because a missing repository already means
+"read it from the git remote".
+
+`utils/ignore-rule-target.ts` holds what differs between the two (`RuleTarget`).
+Everything below applies to both, except:
+
+- The list has no Scope and Files columns, because every rule has the same scope
+  and the API counts files for a repository only. JSON is `{ rules }`, and
+  `{ rule }` for `ignore-rule`.
+- `--scope`, `--source` and `--sources default` are refused before any request.
+  The API takes no source for an organization rule.
+- The confirmation says the change affects every repository. After a change, a dim
+  line says each repository applies it on its next analysis.
+- A configuration file doesn't matter, so there is no warning and no 409.
 
 ## `ignore-rules [provider] [organization] [repository]` (alias `igrs`)
 
 | Option | Description |
 |---|---|
+| `-O, --organization-rules` | work on the organization's rules, see above |
 | `-s, --search <text>` | only rules whose path contains this text |
 | `-S, --sources <sources>` | comma-separated: `user`, `autoconfig`, `default` |
 | `--scope <scope>` | only rules set on the `repository` or on the `organization` |
@@ -58,7 +87,8 @@ Organization rules and defaults still apply, except to files in `include_paths`.
 The list includes the organization's rules, with `scope` `organization` and no
 ID, because they can't be changed from a repository. The API gives Codacy
 defaults that scope too, so `--scope organization` returns both. `--sources`
-tells them apart.
+tells them apart. The `ignore-rule <id>` hint shows only when a listed rule has an
+ID, and organization rules get a line that points at `--organization-rules`.
 
 JSON is `{ hasCodacyConfigurationFile, hiddenDefaultsCount, rules }`. Each rule
 carries `tools: [{ uuid, name }]`, because the API takes UUIDs and people read
@@ -111,6 +141,7 @@ without `--add` or `--delete`.
 
 | Option | Description |
 |---|---|
+| `-O, --organization-rules` | work on a rule of the organization, see above |
 | `-t, --tools <tools>` | make the rule apply to these tools only |
 | `-A, --all-tools` | make the rule apply to every tool |
 | `-r, --reason <reason>` | change the reason |
@@ -134,5 +165,6 @@ update flag, an ID that isn't a positive integer.
 
 ## Tests
 
-`ignore-rules.test.ts` (47), `ignore-rule.test.ts` (15) and the parsers and
+`ignore-rules.test.ts` (62), `ignore-rule.test.ts` (21), the token refusals in
+`repository-token-refusals.test.ts` (3) and the parsers and
 `coversTools` in `utils/ignore-rules.test.ts` (16).
