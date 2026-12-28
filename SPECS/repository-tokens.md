@@ -46,7 +46,7 @@ depends on it). Both flag and env values are trimmed.
 > it. Source: Linear project *"Project token works in selected API v3
 > (+expiration)"*.
 >
-> **Last verified against API `58.11.0`** (2026-12-02). Since `57.4.x` the spec
+> **Last verified against API `58.24.3`** (2026-12-23). Since `57.4.x` the spec
 > declares the `ProjectTokenAuth` security scheme (`project-token` header) on
 > each supported operation, so the whitelist is now machine-checkable:
 >

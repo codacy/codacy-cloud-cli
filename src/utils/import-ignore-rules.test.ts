@@ -259,6 +259,21 @@ describe("sendIgnoreRules", () => {
     ]);
   });
 
+  it("keeps the rules an organization rule covers apart from the refused ones", async () => {
+    const message = "The organization rule `*.snap` already ignores this path.";
+    vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+      successful: [],
+      failed: [{ path: "a/**", type: "glob", error: "CoveredByOrganizationRule", message }],
+    });
+
+    const outcome = await sendIgnoreRules("gh", "org", "repo", [rule("a/**")], { source: "user", reason: "r" }, { dryRun: true });
+
+    expect(outcome.added).toEqual([]);
+    expect(outcome.refused).toEqual([]);
+    expect(outcome.coveredByOrganization).toEqual([{ pattern: "a/**", toolNames: [], message }]);
+    expect(ignoreRulesReport({ planned: [], skipped: [], coveredByDefaults: [] }, outcome, true).conflicts).toEqual([]);
+  });
+
   it("marks a batch that fails as an error and still sends the next one", async () => {
     vi.mocked(RepositoryService.addRepositoryIgnoreRules)
       .mockRejectedValueOnce(apiError(500, { message: "boom" }))
@@ -289,7 +304,7 @@ describe("sendIgnoreRules", () => {
 describe("printIgnoreRulesOutcome", () => {
   const output = () =>
     (console.log as ReturnType<typeof vi.fn>).mock.calls.map((c) => String(c[0] ?? "")).join("\n");
-  const empty = { added: [], alreadyExists: [], refused: [], errors: [], configurationFile: false };
+  const empty = { added: [], alreadyExists: [], refused: [], coveredByOrganization: [], errors: [], configurationFile: false };
   const options = { dryRun: true, repository: "repo", configPath: ".codacy/codacy.config.json" };
   const plan = (overrides: Partial<IgnoreRulesPlan> = {}): IgnoreRulesPlan => ({
     planned: [],
@@ -383,8 +398,13 @@ function stored(
   source: IgnoreRule["source"] = "user",
   reason?: string,
 ): IgnoreRule {
-  return { path, type: "glob", tools, source, reason };
+  return { path, type: "glob", tools, source, scope: source === "default" ? "organization" : "repository", reason };
 }
+
+const organizationRule = (path: string, tools: string[] = []): IgnoreRule => ({
+  ...stored(path, tools),
+  scope: "organization",
+});
 
 describe("applyStoredRules", () => {
   const named = (path: string, tools: Tool[] = []): PlannedRule => ({
@@ -457,6 +477,40 @@ describe("applyStoredRules", () => {
     ]);
   });
 
+  it("counts a rule an organization rule covers as on Codacy, added by the organization", () => {
+    const result = apply(plan([named("a/**", [eslint])]), [organizationRule("a/**")]);
+    expect(result.planned).toEqual([]);
+    expect(result.onCodacy).toEqual([{ pattern: "a/**", toolNames: [], addedBy: "the organization" }]);
+  });
+
+  it("sends a rule when the organization rule for its path doesn't cover every tool", () => {
+    const wanted = [named("a/**"), named("b/**", [eslint, pylint])];
+    const result = apply(plan(wanted), [
+      organizationRule("a/**", ["uuid-eslint"]),
+      organizationRule("b/**", ["uuid-eslint"]),
+    ]);
+    expect(result.planned).toEqual(wanted);
+    expect(result.onCodacy).toEqual([]);
+    expect(result.skipped).toEqual([]);
+  });
+
+  it("compares with the repository rule when both have the path, whatever their order", () => {
+    const rules = [stored("a/**", ["uuid-eslint"]), organizationRule("a/**", ["uuid-gone"])];
+    for (const list of [rules, [...rules].reverse()]) {
+      const result = apply(plan([named("a/**", [pylint])]), list);
+      expect(result.planned).toEqual([]);
+      expect(result.skipped[0].message).toBe(
+        "This path already has a rule for ESLint. Add the tool to that rule on Codacy.",
+      );
+    }
+  });
+
+  it("needs no change to a repository rule when the organization rule covers the path", () => {
+    const result = apply(plan([named("a/**")]), [stored("a/**", ["uuid-eslint"]), organizationRule("a/**")]);
+    expect(result.skipped).toEqual([]);
+    expect(result.onCodacy?.[0].addedBy).toBe("the organization");
+  });
+
   it("names a stored tool Codacy doesn't know by its UUID", () => {
     const result = apply(plan([named("a/**", [eslint])]), [stored("a/**", ["uuid-eslint", "uuid-gone"])]);
     expect(result.onCodacy?.[0].toolNames).toEqual(["ESLint", "uuid-gone"]);
@@ -504,7 +558,7 @@ describe("printIgnoreRulesOutcome per-path lines", () => {
       .map((c) => String(c[0] ?? ""))
       .join("\n")
       .replace(/\x1b\[[0-9;]*m/g, "");
-  const empty = { added: [], alreadyExists: [], refused: [], errors: [], configurationFile: false };
+  const empty = { added: [], alreadyExists: [], refused: [], coveredByOrganization: [], errors: [], configurationFile: false };
 
   beforeEach(() => {
     vi.spyOn(console, "log").mockImplementation(() => {}).mockClear();
@@ -570,6 +624,13 @@ describe("leaveOutCovered", () => {
     const result = leaveOutCovered(plan(named("legacy/old/file.js")), [stored("legacy/**")]);
     expect(result.planned).toEqual([]);
     expect(result.coveredByBroader).toEqual([{ pattern: "legacy/old/file.js", toolNames: [], by: "legacy/**" }]);
+  });
+
+  it("marks the broader rule as the organization's", () => {
+    const result = leaveOutCovered(plan(named("legacy/old/file.js")), [organizationRule("legacy/**")]);
+    expect(result.coveredByBroader).toEqual([
+      { pattern: "legacy/old/file.js", toolNames: [], by: "legacy/**", organization: true },
+    ]);
   });
 
   it("case 2: an accepted rule of the same import covers a narrower one, not itself", () => {
@@ -761,10 +822,13 @@ describe("printIgnoreRulesOutcome new sections", () => {
         coveredByDefaults: [],
         coveredByBroader: [
           { pattern: "legacy/old/file.js", toolNames: [], by: "legacy/**" },
-          { pattern: "src/gen/**", toolNames: ["ESLint"], by: "src/**" },
+          { pattern: "src/gen/**", toolNames: ["ESLint"], by: "src/**", organization: true },
         ],
       },
-      noIgnoreRulesOutcome(),
+      {
+        ...noIgnoreRulesOutcome(),
+        coveredByOrganization: [{ pattern: "a/b.snap", toolNames: [], message: "The organization rule `*.snap` already ignores this path." }],
+      },
       { dryRun: true, repository: "repo", configPath: "c.json" },
     );
     expect(plain()).toBe(
@@ -773,7 +837,9 @@ describe("printIgnoreRulesOutcome new sections", () => {
         "0 ignore rules would be added.",
         "2 already covered by a broader rule.",
         "  legacy/old/file.js   every tool   covered by legacy/**",
-        "  src/gen/**           ESLint       covered by src/**",
+        "  src/gen/**           ESLint       covered by the organization rule src/**",
+        "1 already ignored by an organization rule.",
+        "  a/b.snap   every tool   The organization rule `*.snap` already ignores this path.",
       ].join("\n"),
     );
   });

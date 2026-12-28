@@ -20,6 +20,7 @@ import {
   isConfigurationFileConflict,
   parseNewRuleSource,
   parseRuleType,
+  parseScope,
   parseSearch,
   parseSources,
   parseToolList,
@@ -29,6 +30,7 @@ import {
 } from "../utils/ignore-rules";
 import { RepositoryService } from "../api/client/services/RepositoryService";
 import { IgnoreRule } from "../api/client/models/IgnoreRule";
+import { IgnoreRuleScope } from "../api/client/models/IgnoreRuleScope";
 import { IgnoreRuleSource } from "../api/client/models/IgnoreRuleSource";
 import { IgnoreRuleType } from "../api/client/models/IgnoreRuleType";
 import { NewIgnoreRule } from "../api/client/models/NewIgnoreRule";
@@ -40,6 +42,7 @@ const ABORT_HINT = "Pass --skip-confirmation (-y) to bypass this prompt in CI or
 interface Options {
   search?: string;
   sources?: IgnoreRuleSource[];
+  scope?: IgnoreRuleScope;
   tools?: string[];
   add?: string[];
   type?: IgnoreRuleType;
@@ -69,6 +72,11 @@ export function registerIgnoreRulesCommand(program: Command) {
     .option("-s, --search <text>", "only rules whose path contains this text", parseSearch)
     .option("-S, --sources <sources>", "comma-separated list of sources (user, autoconfig, default)", parseSources)
     .option(
+      "--scope <scope>",
+      "only rules set on the repository or on the organization (Codacy defaults count as organization)",
+      parseScope,
+    )
+    .option(
       "-t, --tools <tools>",
       "comma-separated tool names or UUIDs: filters the list (rules for every tool match too), or with --add the tools the rule applies to",
       parseToolList,
@@ -91,6 +99,7 @@ Examples:
   $ codacy ignore-rules                                       # auto-detect from git remote
   $ codacy ignore-rules gh my-org my-repo
   $ codacy ignore-rules gh my-org my-repo --sources user,autoconfig --search docs/
+  $ codacy ignore-rules gh my-org my-repo --scope organization
   $ codacy ignore-rules gh my-org my-repo --tools eslint --output json
   $ codacy ignore-rules gh my-org my-repo --add "docs/**" --add generated/schema.ts
   $ codacy ignore-rules gh my-org my-repo --add "**/*.snap" --tools eslint,pmd --reason "Snapshots"
@@ -128,6 +137,7 @@ Run 'codacy ignore-rule <id>' to show, change or delete a single rule.`,
         const filters: IgnoreRuleFilters = {
           search: opts.search,
           sources: opts.sources,
+          scope: opts.scope,
           tools: opts.tools ? await catalog.resolve(opts.tools) : undefined,
         };
         if (opts.delete) {
@@ -151,7 +161,11 @@ function checkOptions(opts: Options): void {
 }
 
 function checkAddOptions(opts: Options): void {
-  const filterOnly = [opts.search !== undefined && "--search", opts.sources && "--sources"].find(Boolean);
+  const filterOnly = [
+    opts.search !== undefined && "--search",
+    opts.sources && "--sources",
+    opts.scope && "--scope",
+  ].find(Boolean);
   if (filterOnly) {
     throw new Error(`${filterOnly} filters the listing and doesn't apply to --add.`);
   }
@@ -171,6 +185,9 @@ function checkListOptions(opts: Options): void {
   }
   if (opts.delete && opts.sources?.includes("default")) {
     throw new Error("Codacy defaults can't be deleted. Leave default out of --sources.");
+  }
+  if (opts.delete && opts.scope === "organization") {
+    throw new Error("Organization rules can't be deleted from a repository. Drop --scope organization.");
   }
 }
 
@@ -198,7 +215,7 @@ async function listRules(repo: Repo, filters: IgnoreRuleFilters, json: boolean):
   }
   const count = listing.rules.length;
   if (count === 0) {
-    const filtered = filters.search !== undefined || filters.sources || filters.tools;
+    const filtered = filters.search !== undefined || filters.sources || filters.scope || filters.tools;
     console.log(ansis.dim(`\nNo ignore rules${filtered ? " match the filters" : ""} for ${name}.`));
   } else {
     console.log(ansis.bold(`\nIgnore rules for ${name} — Found ${count} ${pluralize("rule", count)}\n`));
@@ -313,7 +330,10 @@ async function checkExisting(repo: Repo, failed: FailedIgnoreRule[], tools: stri
   let stored: IgnoreRule[];
   try {
     stored = (
-      await fetchIgnoreRules(repo.provider, repo.organization, repo.repository, { sources: ["user", "autoconfig"] })
+      await fetchIgnoreRules(repo.provider, repo.organization, repo.repository, {
+        sources: ["user", "autoconfig"],
+        scope: "repository",
+      })
     ).rules;
   } catch {
     return failed;
@@ -400,10 +420,11 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
   const dryRun = Boolean(opts.dryRun);
   const spinner = json ? undefined : ora("Fetching ignore rules...").start();
   const [listing, names] = await Promise.all([
-    // Defaults can't be deleted.
+    // Defaults and organization rules can't be deleted from a repository.
     fetchIgnoreRules(repo.provider, repo.organization, repo.repository, {
       ...filters,
       sources: filters.sources ?? ["user", "autoconfig"],
+      scope: "repository",
     }),
     fetchRuleToolNames(repo.provider, repo.organization, repo.repository),
   ]).finally(() => spinner?.stop());

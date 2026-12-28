@@ -45,6 +45,7 @@ function rule(overrides: Record<string, unknown> = {}) {
     path: "docs/**",
     type: "glob",
     source: "user",
+    scope: "repository",
     tools: [],
     reason: "Documentation",
     matchedFiles: 12,
@@ -112,7 +113,7 @@ describe("ignore-rules command", () => {
       await run();
 
       expect(RepositoryService.listRepositoryIgnoreRules).toHaveBeenCalledWith(
-        "gh", "test-org", "test-repo", undefined, 100, undefined, undefined, undefined, undefined,
+        "gh", "test-org", "test-repo", undefined, 100, undefined, undefined, undefined, undefined, undefined,
       );
       const out = output();
       expect(out).toContain("Ignore rules for test-repo — Found 3 rules");
@@ -147,7 +148,7 @@ describe("ignore-rules command", () => {
       await run("--search", "docs", "--sources", "user,autoconfig", "--tools", "eslint");
 
       expect(RepositoryService.listRepositoryIgnoreRules).toHaveBeenCalledWith(
-        "gh", "test-org", "test-repo", undefined, 100, "docs", ["user", "autoconfig"], undefined, [ESLINT],
+        "gh", "test-org", "test-repo", undefined, 100, "docs", ["user", "autoconfig"], undefined, [ESLINT], undefined,
       );
       expect(output()).toContain("No ignore rules match the filters for test-repo.");
     });
@@ -158,7 +159,28 @@ describe("ignore-rules command", () => {
       await run();
 
       expect(output()).toContain("test-repo has a Codacy configuration file.");
-      expect(output()).toContain("stored rules are inactive");
+      expect(output()).toContain("the repository's rules are inactive");
+      expect(output()).toContain("Organization rules and Codacy defaults still apply, except to files in include_paths.");
+    });
+
+    it("shows the scope of each rule", async () => {
+      mockListing([rule(), rule({ id: undefined, path: "org/**", scope: "organization" })]);
+
+      await run();
+
+      const row = (path: string) => output().split("\n").find((l) => l.includes(path))!;
+      expect(output()).toContain("Scope");
+      expect(row("docs/**")).toContain("repository");
+      expect(row("org/**")).toContain("organization");
+    });
+
+    it("filters by scope", async () => {
+      mockListing([]);
+
+      await run("--scope", "organization");
+
+      expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][9]).toEqual(["organization"]);
+      expect(output()).toContain("No ignore rules match the filters for test-repo.");
     });
 
     it("prints JSON with tool UUIDs and names", async () => {
@@ -175,6 +197,7 @@ describe("ignore-rules command", () => {
             path: "docs/**",
             type: "glob",
             source: "user",
+            scope: "repository",
             tools: [{ uuid: ESLINT, name: "ESLint" }],
             reason: "Documentation",
             matchedFiles: 12,
@@ -315,6 +338,37 @@ describe("ignore-rules command", () => {
       expect(process.exitCode).toBe(1);
     });
 
+    it("fails when an organization rule already covers the path, with the reason", async () => {
+      vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
+        successful: [],
+        failed: [
+          {
+            path: "docs/a.md",
+            type: "file",
+            error: "CoveredByOrganizationRule",
+            message: "The organization rule `docs/**` already ignores this path.",
+          },
+        ],
+      } as any);
+
+      await run("--add", "docs/a.md");
+
+      expect(output()).toContain("1 ignore rule wasn't added:");
+      expect(output()).toContain("The organization rule `docs/**` already ignores this path.");
+      expect(RepositoryService.listRepositoryIgnoreRules).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it("refuses --scope before any request", async () => {
+      const exit = expectExit();
+
+      await expect(run("--add", "docs/**", "--scope", "repository")).rejects.toThrow("process.exit called");
+
+      expect(errors()).toContain("--scope filters the listing and doesn't apply to --add.");
+      expect(RepositoryService.addRepositoryIgnoreRules).not.toHaveBeenCalled();
+      exit.mockRestore();
+    });
+
     it("keeps the refusal when the stored rules can't be read", async () => {
       vi.mocked(RepositoryService.addRepositoryIgnoreRules).mockResolvedValue({
         successful: [],
@@ -435,6 +489,24 @@ describe("ignore-rules command", () => {
       expect(confirm).toHaveBeenCalledWith("Delete 2 ignore rules in test-repo? This cannot be undone.");
       expect(RepositoryService.deleteRepositoryIgnoreRules).toHaveBeenCalledWith("gh", "test-org", "test-repo", { ids: [11, 12] });
       expect(output()).toContain("Deleted 2 ignore rules in test-repo.");
+    });
+
+    it("only fetches the repository's own rules", async () => {
+      mockListing([rule()]);
+
+      await run("--delete", "-y");
+
+      expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][9]).toEqual(["repository"]);
+    });
+
+    it("refuses --scope organization before any request", async () => {
+      const exit = expectExit();
+
+      await expect(run("--delete", "-y", "--scope", "organization")).rejects.toThrow("process.exit called");
+
+      expect(errors()).toContain("Organization rules can't be deleted from a repository.");
+      expect(RepositoryService.listRepositoryIgnoreRules).not.toHaveBeenCalled();
+      exit.mockRestore();
     });
 
     it("never fetches Codacy defaults when no source is given", async () => {

@@ -73,11 +73,16 @@ Code in `src/utils/import-ignore-rules.ts`.
   `AlreadyIgnored`), because the API would refuse it as `AlreadyExists` whatever its tools. A failed read stops the
   import with an error before any change. With a configuration file the stored rules are inactive, so they aren't
   compared and the 409 below decides.
+- That list includes the organization's rules (`scope` `organization`). One that covers the planned rule counts as already
+  on Codacy, "added by the organization". One that doesn't cover all its tools is ignored and the rule is sent, because
+  the API only answers `AlreadyExists` for the repository's own rules. A path the API refuses as
+  `CoveredByOrganizationRule` (for example a file an organization `*.snap` matches) is listed under "N already ignored by
+  an organization rule.", not as a conflict, since there is nothing to fix.
 - A planned rule that a broader rule covers isn't sent (A1). The broader rule's path is `<dir>/**` with a literal,
   non-empty `<dir>`, the planned path starts with `<dir>/`, and the broader rule is for every tool or for all the
   planned tools. It is a stored rule (defaults keep their own line), or another rule of the same import that the
   `dryRun` request accepted, so a refused rule covers nothing. Listed under "N already covered by a broader rule." as
-  `<pattern>   <tools>   covered by <broader path>`.
+  `<pattern>   <tools>   covered by <broader path>`, or `covered by the organization rule <broader path>`.
 - Everything else is judged by the API. The preview sends every batch with `dryRun=true` and prints how many rules
   would be added, how many are already on Codacy, and a table of every pattern that won't be imported with its reason.
   The import prints the same after the real request.
@@ -108,8 +113,8 @@ auto-configuration, and the other auto-configuration rules with reason "Added by
 `[]` with a configuration file); `conflicts` (`{toolName, conflict, paths, reason}`, one item per conflict, tool and
 reason, `toolName` `""` for every tool, conflict `AlreadyExists` / `LimitReached` / `InvalidPattern` /
 `ConfigurationFile`); `fixable` (`{pattern, tools, reason}` for a leading `/` or a tool that isn't on Codacy). `tools` are
-tool names, `[]` for every tool. Rows already on Codacy by someone else, covered by defaults or by a broader rule are
-text only.
+tool names, `[]` for every tool. Rows already on Codacy by someone else, covered by defaults, by a broader rule or by an
+organization rule are text only.
 
 API: [`listRepositoryIgnoreRules`](https://api.codacy.com/api/api-docs#listrepositoryignorerules) for the stored
 rules, and [`addRepositoryIgnoreRules`](https://api.codacy.com/api/api-docs#addrepositoryignorerules), with `dryRun`

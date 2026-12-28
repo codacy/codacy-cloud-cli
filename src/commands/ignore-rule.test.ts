@@ -99,6 +99,8 @@ describe("ignore-rule command", () => {
 
       await run("11");
 
+      expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][9]).toEqual(["repository"]);
+
       expect(vi.mocked(RepositoryService.listRepositoryIgnoreRules).mock.calls[0][6]).toEqual(["user", "autoconfig"]);
       const out = output();
       expect(out).toContain("docs/**");
