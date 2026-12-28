@@ -319,7 +319,7 @@ describe("ignore-rule command", () => {
 
       await expect(runOrg("--delete", "-y")).rejects.toThrow("process.exit called");
 
-      expect(errors()).toContain("Ignore rule 87 not found in the organization test-org. Run 'codacy ignore-rules --organization-rules'");
+      expect(errors()).toContain("Ignore rule 87 not found in the organization test-org. Run 'codacy ignore-rules gh test-org --organization-rules'");
       expect(IgnoreRulesService.deleteOrganizationIgnoreRules).not.toHaveBeenCalled();
     });
 

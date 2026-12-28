@@ -345,7 +345,7 @@ function refusalMessage(r: Refusal, names: Map<string, string>, target: RuleTarg
   if (r.covered) return `Already on Codacy as rule ${id}.`;
   return (
     `Rule ${id} already ignores this path for ${toolsCell(r.existing.tools, names)}. ` +
-    `Change its tools with 'codacy ignore-rule ${id}${target.flag} --tools <tools>' or '--all-tools'.`
+    `Change its tools with 'codacy ignore-rule ${target.args} ${id}${target.flag} --tools <tools>' or '--all-tools'.`
   );
 }
 
@@ -498,7 +498,7 @@ function printDeletePlan(plan: DeletePlan, names: Map<string, string>, target: R
     const ids = allTools.map((r) => r.id).join(", ");
     console.log(
       ansis.dim(`\n${n} ${pluralize("rule", n)} for every tool left alone (${ids}). `) +
-        ansis.dim(`To narrow one, run 'codacy ignore-rule <id>${target.flag} --tools <tools>'.`),
+        ansis.dim(`To narrow one, run 'codacy ignore-rule ${target.args} <id>${target.flag} --tools <tools>'.`),
     );
   }
 }

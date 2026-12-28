@@ -104,7 +104,7 @@ async function findRule(
   const rule = rules.find((r) => r.id === id);
   if (!rule) {
     throw new Error(
-      `Ignore rule ${id} not found in ${target.name}. Run 'codacy ignore-rules${target.flag}' to see the IDs.`,
+      `Ignore rule ${id} not found in ${target.name}. Run 'codacy ignore-rules ${target.args}${target.flag}' to see the IDs.`,
     );
   }
   return { rule, hasCodacyConfigurationFile };

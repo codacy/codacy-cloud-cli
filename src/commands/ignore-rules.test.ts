@@ -337,7 +337,7 @@ describe("ignore-rules command", () => {
 
       expect(output()).toContain("1 ignore rule wasn't added:");
       expect(output()).toContain("Rule 11 already ignores this path for ESLint.");
-      expect(output()).toContain("codacy ignore-rule 11 --tools <tools>");
+      expect(output()).toContain("codacy ignore-rule gh test-org test-repo 11 --tools <tools>");
       expect(process.exitCode).toBe(1);
     });
 
@@ -798,7 +798,7 @@ describe("ignore-rules command", () => {
 
       await runOrg("--add", "vendor/**");
 
-      expect(output()).toContain("codacy ignore-rule 87 --organization-rules --tools <tools>");
+      expect(output()).toContain("codacy ignore-rule gh test-org 87 --organization-rules --tools <tools>");
       expect(process.exitCode).toBe(1);
     });
 
@@ -833,7 +833,7 @@ describe("ignore-rules command", () => {
 
       expect(IgnoreRulesService.updateOrganizationIgnoreRule).toHaveBeenCalledExactlyOnceWith("gh", "test-org", 87, { tools: [PMD] });
       expect(IgnoreRulesService.deleteOrganizationIgnoreRules).not.toHaveBeenCalled();
-      expect(output()).toContain("codacy ignore-rule <id> --organization-rules --tools <tools>");
+      expect(output()).toContain("codacy ignore-rule gh test-org <id> --organization-rules --tools <tools>");
     });
 
     it.each([
