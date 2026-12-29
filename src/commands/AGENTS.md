@@ -584,6 +584,9 @@ parts that constrain future edits:
   function.
 - **Codacy defaults are never deleted or looked up by ID.** They have no ID.
   Deletes and the single-rule lookup fetch only `user` and `autoconfig`.
+- **Organization rules are read-only in a repository.** The list returns them with
+  `scope` `organization` and no ID. Deletes, the single-rule lookup and
+  `checkExisting` ask for `scope` `repository`.
 - **`AlreadyExists` is only a success when the stored rule covers the tools.**
   The API keys it on path and type alone, so `checkExisting` reads the stored
   rules and compares tools. Adding the same rule twice must exit 0, and a rule

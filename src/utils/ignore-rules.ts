@@ -1,6 +1,7 @@
 import ansis from "ansis";
 import { InvalidArgumentError } from "commander";
 import { IgnoreRule } from "../api/client/models/IgnoreRule";
+import { IgnoreRuleScope } from "../api/client/models/IgnoreRuleScope";
 import { IgnoreRuleSource } from "../api/client/models/IgnoreRuleSource";
 import { IgnoreRuleType } from "../api/client/models/IgnoreRuleType";
 import { NewIgnoreRuleSource } from "../api/client/models/NewIgnoreRuleSource";
@@ -16,10 +17,12 @@ import { sanitizeText } from "./sanitize";
 
 export const LIST_SOURCES: IgnoreRuleSource[] = ["user", "autoconfig", "default"];
 export const NEW_RULE_SOURCES: NewIgnoreRuleSource[] = ["user", "autoconfig"];
+export const RULE_SCOPES: IgnoreRuleScope[] = ["repository", "organization"];
 export const RULE_TYPES: IgnoreRuleType[] = ["file", "glob"];
 
 export const CONFIGURATION_FILE_NOTICE =
-  "Codacy reads ignores from its configuration file, so the stored rules are inactive. " +
+  "Codacy reads ignores from its configuration file, so the repository's rules are inactive. " +
+  "Organization rules and Codacy defaults still apply, except to files in include_paths. " +
   "Add the paths to exclude_paths in the configuration file instead.";
 
 export function parseSources(value: string): IgnoreRuleSource[] {
@@ -43,6 +46,13 @@ export function parseRuleType(value: string): IgnoreRuleType {
     throw new InvalidArgumentError(`Use ${RULE_TYPES.join(" or ")}.`);
   }
   return value as IgnoreRuleType;
+}
+
+export function parseScope(value: string): IgnoreRuleScope {
+  if (!RULE_SCOPES.includes(value as IgnoreRuleScope)) {
+    throw new InvalidArgumentError(`Use ${RULE_SCOPES.join(" or ")}.`);
+  }
+  return value as IgnoreRuleScope;
 }
 
 export function parseRuleId(value: string): number {
@@ -106,6 +116,7 @@ export interface IgnoreRuleFilters {
   search?: string;
   sources?: IgnoreRuleSource[];
   tools?: string[];
+  scope?: IgnoreRuleScope;
 }
 
 export interface IgnoreRuleListing {
@@ -136,6 +147,7 @@ export async function fetchIgnoreRules(
       filters.sources,
       undefined,
       filters.tools,
+      filters.scope && [filters.scope],
     );
     hasCodacyConfigurationFile = response.hasCodacyConfigurationFile;
     hiddenDefaultsCount = response.hiddenDefaultsCount;
@@ -154,6 +166,7 @@ export async function fetchIgnoreRule(
 ): Promise<{ rule: IgnoreRule; hasCodacyConfigurationFile: boolean }> {
   const listing = await fetchIgnoreRules(provider, organization, repository, {
     sources: ["user", "autoconfig"],
+    scope: "repository",
   });
   const rule = listing.rules.find((r) => r.id === id);
   if (!rule) {
@@ -188,6 +201,7 @@ export function ruleJson(rule: IgnoreRule, names: Map<string, string>) {
     path: rule.path,
     type: rule.type,
     source: rule.source,
+    scope: rule.scope,
     tools: rule.tools.map((uuid) => ({ uuid, name: names.get(uuid) })),
     reason: rule.reason,
     matchedFiles: rule.matchedFiles,
@@ -217,7 +231,7 @@ function filesCell(rule: IgnoreRule): string {
 
 export function rulesTable(rules: IgnoreRule[], names: Map<string, string>): string {
   const table = createTable({
-    head: ["ID", "Path", "Type", "Tools", "Source", "Files", "Reason", "Added"],
+    head: ["ID", "Path", "Type", "Tools", "Source", "Scope", "Files", "Reason", "Added"],
   });
   for (const rule of rules) {
     table.push([
@@ -226,6 +240,7 @@ export function rulesTable(rules: IgnoreRule[], names: Map<string, string>): str
       rule.type,
       toolsCell(rule.tools, names),
       rule.source,
+      rule.scope,
       filesCell(rule),
       rule.reason ? sanitizeText(rule.reason) : dash(),
       addedCell(rule),
@@ -241,6 +256,7 @@ export function printRuleCard(rule: IgnoreRule, names: Map<string, string>): voi
     ["Type", rule.type],
     ["Tools", toolsCell(rule.tools, names)],
     ["Source", rule.source],
+    ["Scope", rule.scope],
     ["Matched files", filesCell(rule)],
     ["Reason", rule.reason ? sanitizeText(rule.reason) : dash()],
     ["Added", addedCell(rule)],

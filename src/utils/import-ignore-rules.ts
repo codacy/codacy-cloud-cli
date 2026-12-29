@@ -12,6 +12,7 @@ import { chunk, ImportFailure, resolveToolId } from "./import-config";
 import { errorReason } from "./error";
 import { createTable } from "./output";
 import { sanitizeText } from "./sanitize";
+import { coversTools } from "./ignore-rules";
 
 export const MAX_RULES_PER_REQUEST = 100;
 
@@ -49,7 +50,7 @@ export interface IgnoreRulesPlan {
   // Rules auto-configuration added before that this import doesn't plan (--source autoconfig only).
   otherAutoconfig?: StoredRuleLine[];
   // Planned rules that a broader `<dir>/**` rule covers, so they are not sent.
-  coveredByBroader?: { pattern: string; toolNames: string[]; by: string }[];
+  coveredByBroader?: { pattern: string; toolNames: string[]; by: string; organization?: boolean }[];
 }
 
 export interface StoredIgnoreRules {
@@ -61,6 +62,8 @@ export interface IgnoreRulesOutcome {
   added: PlannedRule[];
   alreadyExists: PlannedRule[];
   refused: SkippedRule[];
+  // Rules the API refused because an organization rule already ignores the path.
+  coveredByOrganization: { pattern: string; toolNames: string[]; message: string }[];
   errors: ImportFailure[];
   configurationFile: boolean;
 }
@@ -273,7 +276,10 @@ export async function fetchStoredIgnoreRules(
   return { hasCodacyConfigurationFile, rules };
 }
 
+const isOrganizationRule = (rule: { scope?: IgnoreRule["scope"] }) => rule.scope === "organization";
+
 function addedBy(rule: IgnoreRule): string {
+  if (isOrganizationRule(rule)) return "the organization";
   if (rule.source !== "autoconfig") return "user";
   return rule.reason === AUTOCONFIG_REASON ? "auto-configuration" : "autoconfig (other)";
 }
@@ -283,6 +289,8 @@ const isFromAutoconfig = (rule: IgnoreRule) =>
 
 // Classifies the planned rules against the stored ones, keyed on (path, type) as the API does:
 // covered rules are not sent, and a rule whose path has a rule for other tools is not imported.
+// An organization rule only counts when it covers the planned one: otherwise the API accepts
+// a repository rule for the same path.
 export function applyStoredRules(
   plan: IgnoreRulesPlan,
   stored: IgnoreRule[],
@@ -291,28 +299,28 @@ export function applyStoredRules(
 ): IgnoreRulesPlan {
   const names = new Map(allTools.map((t) => [t.uuid, t.name]));
   const toolNames = (uuids: string[]) => uuids.map((u) => names.get(u) ?? u);
-  const byKey = new Map(stored.map((r) => [ruleKey(r), r]));
+  const byKey = new Map(stored.filter((r) => !isOrganizationRule(r)).map((r) => [ruleKey(r), r]));
+  const organizationByKey = new Map(stored.filter(isOrganizationRule).map((r) => [ruleKey(r), r]));
   const planned: PlannedRule[] = [];
   const skipped = [...plan.skipped];
   const onCodacy: StoredRuleLine[] = [];
 
   for (const rule of plan.planned) {
     const existing = byKey.get(ruleKey(rule));
+    const covering = [existing, organizationByKey.get(ruleKey(rule))].find(
+      (r) => r !== undefined && coversTools(r.tools, rule.tools),
+    );
+    if (covering) {
+      onCodacy.push({ pattern: rule.source, toolNames: toolNames(covering.tools), addedBy: addedBy(covering) });
+      continue;
+    }
     if (!existing) {
       planned.push(rule);
       continue;
     }
-    // Empty tools means every tool. null: the rule is for every tool and the stored one isn't.
+    // null: the rule is for every tool and the stored one isn't.
     const uncovered =
-      existing.tools.length === 0
-        ? []
-        : rule.tools.length === 0
-          ? null
-          : rule.toolNames.filter((_, i) => !existing.tools.includes(rule.tools[i]));
-    if (uncovered !== null && uncovered.length === 0) {
-      onCodacy.push({ pattern: rule.source, toolNames: toolNames(existing.tools), addedBy: addedBy(existing) });
-      continue;
-    }
+      rule.tools.length === 0 ? null : rule.toolNames.filter((_, i) => !existing.tools.includes(rule.tools[i]));
     const fix =
       uncovered === null
         ? "Make that rule apply to every tool on Codacy."
@@ -348,22 +356,27 @@ const covers = (broader: Pick<IgnoreRule, "path" | "type" | "tools">, rule: Plan
     !dir.includes("\\") &&
     rule.path !== broader.path &&
     rule.path.startsWith(`${dir}/`) &&
-    (broader.tools.length === 0 ||
-      (rule.tools.length > 0 && rule.tools.every((t) => broader.tools.includes(t))))
+    coversTools(broader.tools, rule.tools)
   );
 };
 
 // A1: a planned rule that a broader `<dir>/**` rule covers for all its tools is not sent.
 export function leaveOutCovered(
   plan: IgnoreRulesPlan,
-  broader: Pick<IgnoreRule, "path" | "type" | "tools">[],
+  broader: (Pick<IgnoreRule, "path" | "type" | "tools"> & { scope?: IgnoreRule["scope"] })[],
 ): IgnoreRulesPlan {
   const planned: PlannedRule[] = [];
   const coveredByBroader = [...(plan.coveredByBroader ?? [])];
   for (const rule of plan.planned) {
     const by = broader.find((b) => covers(b, rule));
-    if (by) coveredByBroader.push({ pattern: rule.source, toolNames: rule.toolNames, by: by.path });
-    else planned.push(rule);
+    if (by) {
+      coveredByBroader.push({
+        pattern: rule.source,
+        toolNames: rule.toolNames,
+        by: by.path,
+        ...(isOrganizationRule(by) && { organization: true }),
+      });
+    } else planned.push(rule);
   }
   return { ...plan, planned, coveredByBroader };
 }
@@ -376,6 +389,7 @@ export function keepPlanned(outcome: IgnoreRulesOutcome, plan: IgnoreRulesPlan):
     added: outcome.added.filter((r) => sources.has(r.source)),
     alreadyExists: outcome.alreadyExists.filter((r) => sources.has(r.source)),
     refused: outcome.refused.filter((r) => sources.has(r.pattern)),
+    coveredByOrganization: outcome.coveredByOrganization.filter((r) => sources.has(r.pattern)),
   };
 }
 
@@ -383,6 +397,7 @@ export const noIgnoreRulesOutcome = (): IgnoreRulesOutcome => ({
   added: [],
   alreadyExists: [],
   refused: [],
+  coveredByOrganization: [],
   errors: [],
   configurationFile: false,
 });
@@ -468,6 +483,12 @@ export async function sendIgnoreRules(
           outcome.added.push(rule);
         } else if (refusal.error === "AlreadyExists") {
           outcome.alreadyExists.push(rule);
+        } else if (refusal.error === "CoveredByOrganizationRule") {
+          outcome.coveredByOrganization.push({
+            pattern: rule.source,
+            toolNames: rule.toolNames,
+            message: refusal.message,
+          });
         } else {
           outcome.refused.push({
             pattern: rule.source,
@@ -518,7 +539,12 @@ export function printIgnoreRulesOutcome(
   const covered = plan.coveredByBroader ?? [];
   if (covered.length > 0) {
     console.log(ansis.dim(`${covered.length} already covered by a broader rule.`));
-    printRows(covered.map((r) => [r.pattern, toolList(r.toolNames), `covered by ${r.by}`]), ansis.dim);
+    printRows(covered.map((r) => [r.pattern, toolList(r.toolNames), `covered by ${r.organization ? "the organization rule " : ""}${r.by}`]), ansis.dim);
+  }
+  const byOrganization = outcome.coveredByOrganization;
+  if (byOrganization.length > 0) {
+    console.log(ansis.dim(`${byOrganization.length} already ignored by an organization rule.`));
+    printRows(byOrganization.map((r) => [r.pattern, toolList(r.toolNames), r.message]), ansis.dim);
   }
   const other = plan.otherAutoconfig ?? [];
   if (other.length > 0) {

@@ -5,6 +5,7 @@ import {
   parseNewRuleSource,
   parseRuleId,
   parseRuleType,
+  parseScope,
   parseSearch,
   parseSources,
   parseToolList,
@@ -25,6 +26,11 @@ describe("ignore rules option parsers", () => {
   it("parses the rule type", () => {
     expect(parseRuleType("file")).toBe("file");
     expect(() => parseRuleType("regex")).toThrow("Use file or glob.");
+  });
+
+  it("parses the scope", () => {
+    expect(parseScope("organization")).toBe("organization");
+    expect(() => parseScope("org")).toThrow("Use repository or organization.");
   });
 
   it("parses a tool list and refuses an empty one", () => {

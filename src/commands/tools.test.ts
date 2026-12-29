@@ -1080,6 +1080,7 @@ describe("tools command", () => {
         type: "glob" as const,
         tools,
         source,
+        scope: source === "default" ? ("organization" as const) : ("repository" as const),
         reason,
       });
 
