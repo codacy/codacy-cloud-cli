@@ -101,7 +101,8 @@ none. `issues -T <name>` and the `issues -O` noise suggestions rely on this.
 | `issues` (list, all filters, `-O`) | ✅ |
 | `issues --ignore` / `--ignored` | ❌ refused |
 | `tools` (list, `--import`) | ✅ |
-| `ignore-rules`, `ignore-rule` | ✅ all modes |
+| `ignore-rules`, `ignore-rule` | ✅ all modes on a repository |
+| `ignore-rules`, `ignore-rule` with `--organization-rules` | ❌ refused — organization-level operations, none whitelisted |
 | `tools --import --force` | ❌ refused **when standards exist**; warns and continues when there are none (`--force` is then a no-op) |
 | `repository` (dashboard) | ⚠️ partial — pull requests + coverage reports skipped |
 | `repository --reanalyze` / `--reanalyze-and-wait` | ✅ |

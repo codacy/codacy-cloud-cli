@@ -20,12 +20,15 @@ import { registerPullRequestsCommand } from "./pull-requests";
 import { registerIssueCommand } from "./issue";
 import { registerFindingsCommand } from "./findings";
 import { registerFindingCommand } from "./finding";
+import { registerIgnoreRuleCommand } from "./ignore-rule";
+import { registerIgnoreRulesCommand } from "./ignore-rules";
 import { registerImagesCommand } from "./images";
 import { registerImageCommand } from "./image";
 import { registerStandardsCommand } from "./standards";
 import { registerStandardCommand } from "./standard";
 import { AccountService } from "../api/client/services/AccountService";
 import { AnalysisService } from "../api/client/services/AnalysisService";
+import { IgnoreRulesService } from "../api/client/services/IgnoreRulesService";
 import { RepositoryService } from "../api/client/services/RepositoryService";
 import { SecurityService } from "../api/client/services/SecurityService";
 import { SbomService } from "../api/client/services/SbomService";
@@ -33,6 +36,7 @@ import { CodingStandardsService } from "../api/client/services/CodingStandardsSe
 
 vi.mock("../api/client/services/AccountService");
 vi.mock("../api/client/services/AnalysisService");
+vi.mock("../api/client/services/IgnoreRulesService");
 vi.mock("../api/client/services/RepositoryService");
 vi.mock("../api/client/services/SecurityService");
 vi.mock("../api/client/services/SbomService");
@@ -209,6 +213,24 @@ const ACCOUNT_ONLY_COMMANDS = [
     register: registerStandardCommand,
     argv: ["standard", "gh", "test-org", "--create", "Backend", "--languages", "Python", "-y"],
     neverCalled: () => CodingStandardsService.createCodingStandard,
+  },
+  {
+    name: "ignore-rules --organization-rules",
+    register: registerIgnoreRulesCommand,
+    argv: ["ignore-rules", "--organization-rules"],
+    neverCalled: () => IgnoreRulesService.listOrganizationIgnoreRules,
+  },
+  {
+    name: "ignore-rules --organization-rules --add",
+    register: registerIgnoreRulesCommand,
+    argv: ["ignore-rules", "gh", "test-org", "--organization-rules", "--add", "a/**"],
+    neverCalled: () => IgnoreRulesService.addOrganizationIgnoreRules,
+  },
+  {
+    name: "ignore-rule --organization-rules --delete",
+    register: registerIgnoreRuleCommand,
+    argv: ["ignore-rule", "gh", "test-org", "87", "--organization-rules", "--delete", "-y"],
+    neverCalled: () => IgnoreRulesService.deleteOrganizationIgnoreRules,
   },
 ] as const;
 

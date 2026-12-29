@@ -2,9 +2,8 @@ import { Command } from "commander";
 import ora from "ora";
 import ansis from "ansis";
 import pluralize from "pluralize";
-import { repositoryTokenOption, resolveAuth } from "../utils/auth";
+import { repositoryTokenOption } from "../utils/auth";
 import { errorReason, handleError } from "../utils/error";
-import { resolveRepoArgs } from "../utils/resolve-repo-args";
 import { createTable, getOutputFormat, printJson } from "../utils/output";
 import { sanitizeText } from "../utils/sanitize";
 import { confirmAction } from "../utils/prompt";
@@ -15,9 +14,6 @@ import {
   IgnoreRuleFilters,
   ToolCatalog,
   coversTools,
-  fetchIgnoreRules,
-  fetchRuleToolNames,
-  isConfigurationFileConflict,
   parseNewRuleSource,
   parseRuleType,
   parseScope,
@@ -28,7 +24,7 @@ import {
   rulesTable,
   toolsCell,
 } from "../utils/ignore-rules";
-import { RepositoryService } from "../api/client/services/RepositoryService";
+import { RuleTarget, resolveRuleTarget } from "../utils/ignore-rule-target";
 import { IgnoreRule } from "../api/client/models/IgnoreRule";
 import { IgnoreRuleScope } from "../api/client/models/IgnoreRuleScope";
 import { IgnoreRuleSource } from "../api/client/models/IgnoreRuleSource";
@@ -40,6 +36,7 @@ import { FailedIgnoreRule } from "../api/client/models/FailedIgnoreRule";
 const ABORT_HINT = "Pass --skip-confirmation (-y) to bypass this prompt in CI or scripts.";
 
 interface Options {
+  organizationRules?: boolean;
   search?: string;
   sources?: IgnoreRuleSource[];
   scope?: IgnoreRuleScope;
@@ -53,22 +50,17 @@ interface Options {
   skipConfirmation?: boolean;
 }
 
-interface Repo {
-  provider: string;
-  organization: string;
-  repository: string;
-}
-
 const collect = (value: string, previous: string[] = []) => [...previous, value];
 
 export function registerIgnoreRulesCommand(program: Command) {
   program
     .command("ignore-rules")
     .alias("igrs")
-    .description("List, add or delete the ignore rules of a repository")
+    .description("List, add or delete the ignore rules of a repository or an organization")
     .argument("[provider]", "git provider (gh, gl, or bb) — auto-detected from git remote if omitted")
     .argument("[organization]", "organization name")
-    .argument("[repository]", "repository name")
+    .argument("[repository]", "repository name (leave it out with --organization-rules)")
+    .option("-O, --organization-rules", "work on the rules of the organization, which apply to every repository")
     .option("-s, --search <text>", "only rules whose path contains this text", parseSearch)
     .option("-S, --sources <sources>", "comma-separated list of sources (user, autoconfig, default)", parseSources)
     .option(
@@ -106,6 +98,8 @@ Examples:
   $ codacy ignore-rules gh my-org my-repo --add "docs/**" --dry-run
   $ codacy ignore-rules gh my-org my-repo --sources autoconfig --delete --dry-run
   $ codacy ignore-rules gh my-org my-repo --sources autoconfig --delete -y
+  $ codacy ignore-rules gh my-org --organization-rules
+  $ codacy ignore-rules gh my-org --organization-rules --add "**/vendor/**" --dry-run
 
 Run 'codacy ignore-rule <id>' to show, change or delete a single rule.`,
     )
@@ -118,19 +112,17 @@ Run 'codacy ignore-rule <id>' to show, change or delete a single rule.`,
       try {
         const opts = this.opts<Options>();
         checkOptions(opts);
-        resolveAuth(this);
-        const { provider, organization, repository } = resolveRepoArgs(
+        const { target } = resolveRuleTarget(
+          this,
+          Boolean(opts.organizationRules),
           [providerArg, organizationArg, repositoryArg],
-          0,
-          "ignore-rules",
           [],
         );
-        const repo = { provider, organization, repository };
         const json = getOutputFormat(this) === "json";
         const catalog = new ToolCatalog();
 
         if (opts.add) {
-          await addRules(repo, opts.add, opts, catalog, json);
+          await addRules(target, opts.add, opts, catalog, json);
           return;
         }
 
@@ -141,10 +133,10 @@ Run 'codacy ignore-rule <id>' to show, change or delete a single rule.`,
           tools: opts.tools ? await catalog.resolve(opts.tools) : undefined,
         };
         if (opts.delete) {
-          await deleteRules(repo, filters, opts, json);
+          await deleteRules(target, filters, opts, json);
           return;
         }
-        await listRules(repo, filters, json);
+        await listRules(target, filters, json);
       } catch (err) {
         handleError(err);
       }
@@ -156,8 +148,21 @@ function checkOptions(opts: Options): void {
   if (opts.add && opts.delete) {
     throw new Error("--add and --delete can't be used together.");
   }
+  if (opts.organizationRules) checkOrganizationOptions(opts);
   if (opts.add) checkAddOptions(opts);
   else checkListOptions(opts);
+}
+
+function checkOrganizationOptions(opts: Options): void {
+  if (opts.scope) {
+    throw new Error("--scope filters a repository's list and doesn't apply to --organization-rules.");
+  }
+  if (opts.source) {
+    throw new Error("--source doesn't apply to --organization-rules.");
+  }
+  if (opts.sources?.includes("default")) {
+    throw new Error("Codacy defaults aren't organization rules. Leave default out of --sources.");
+  }
 }
 
 function checkAddOptions(opts: Options): void {
@@ -187,17 +192,17 @@ function checkListOptions(opts: Options): void {
     throw new Error("Codacy defaults can't be deleted. Leave default out of --sources.");
   }
   if (opts.delete && opts.scope === "organization") {
-    throw new Error("Organization rules can't be deleted from a repository. Drop --scope organization.");
+    throw new Error("Organization rules can't be deleted from a repository. Use --organization-rules instead of a repository.");
   }
 }
 
 // ── List ──────────────────────────────────────────────────────────────
 
-async function listRules(repo: Repo, filters: IgnoreRuleFilters, json: boolean): Promise<void> {
+async function listRules(target: RuleTarget, filters: IgnoreRuleFilters, json: boolean): Promise<void> {
   const spinner = json ? undefined : ora("Fetching ignore rules...").start();
   const [listing, names] = await Promise.all([
-    fetchIgnoreRules(repo.provider, repo.organization, repo.repository, filters),
-    fetchRuleToolNames(repo.provider, repo.organization, repo.repository),
+    target.list(filters),
+    target.toolNames(),
   ]).finally(() => spinner?.stop());
 
   if (json) {
@@ -209,7 +214,7 @@ async function listRules(repo: Repo, filters: IgnoreRuleFilters, json: boolean):
     return;
   }
 
-  const name = sanitizeText(repo.repository);
+  const { name, args, flag } = target;
   if (listing.hasCodacyConfigurationFile) {
     console.log(ansis.yellow(`\n⚠ ${name} has a Codacy configuration file. ${CONFIGURATION_FILE_NOTICE}`));
   }
@@ -219,15 +224,18 @@ async function listRules(repo: Repo, filters: IgnoreRuleFilters, json: boolean):
     console.log(ansis.dim(`\nNo ignore rules${filtered ? " match the filters" : ""} for ${name}.`));
   } else {
     console.log(ansis.bold(`\nIgnore rules for ${name} — Found ${count} ${pluralize("rule", count)}\n`));
-    console.log(rulesTable(listing.rules, names));
+    console.log(rulesTable(listing.rules, names, target.organizationMode));
   }
   const hidden = listing.hiddenDefaultsCount ?? 0;
   if (hidden > 0) {
     console.log(ansis.dim(`\n${hidden} more Codacy ${pluralize("default", hidden)} match no files and aren't shown.`));
   }
-  if (count > 0) {
-    const r = `${repo.provider} ${repo.organization} ${repo.repository}`;
-    console.log(ansis.dim(`\nRun 'codacy ignore-rule ${sanitizeText(r)} <id>' to change or delete a rule.`));
+  // Codacy defaults and the organization's rules in a repository have no ID.
+  if (listing.rules.some((r) => r.id !== undefined)) {
+    console.log(ansis.dim(`\nRun 'codacy ignore-rule ${args} <id>${flag}' to change or delete a rule.`));
+  }
+  if (listing.rules.some((r) => r.id === undefined && r.source !== "default")) {
+    console.log(ansis.dim("\nTo change the organization's rules, use --organization-rules instead of a repository."));
   }
 }
 
@@ -240,7 +248,7 @@ interface Refusal extends FailedIgnoreRule {
 }
 
 async function addRules(
-  repo: Repo,
+  target: RuleTarget,
   patterns: string[],
   opts: Options,
   catalog: ToolCatalog,
@@ -254,9 +262,9 @@ async function addRules(
   let added: IgnoreRule[];
   let refusals: Refusal[];
   try {
-    const sent = await sendRules(repo, rules, dryRun);
+    const sent = await sendRules(target, rules, dryRun);
     added = sent.added;
-    refusals = await checkExisting(repo, sent.failed, tools);
+    refusals = await checkExisting(target, sent.failed, tools);
   } finally {
     spinner?.stop();
   }
@@ -275,13 +283,13 @@ async function addRules(
         type: r.type,
         tools: r.tools ?? [],
         error: r.error,
-        message: refusalMessage(r, names),
+        message: refusalMessage(r, names, target),
         ...(r.existing && { existing: ruleJson(r.existing, names), covered: Boolean(r.covered) }),
       })),
     });
     return;
   }
-  printAddResult(added, refusals, names, dryRun);
+  printAddResult(added, refusals, names, dryRun, target);
 }
 
 function newRule(pattern: string, tools: string[], opts: Options): NewIgnoreRule {
@@ -297,7 +305,7 @@ function newRule(pattern: string, tools: string[], opts: Options): NewIgnoreRule
 }
 
 async function sendRules(
-  repo: Repo,
+  target: RuleTarget,
   rules: NewIgnoreRule[],
   dryRun: boolean,
 ): Promise<{ added: IgnoreRule[]; failed: FailedIgnoreRule[] }> {
@@ -305,36 +313,22 @@ async function sendRules(
   const failed: FailedIgnoreRule[] = [];
   try {
     for (const batch of chunk(rules, MAX_RULES_PER_REQUEST)) {
-      const response = await RepositoryService.addRepositoryIgnoreRules(
-        repo.provider,
-        repo.organization,
-        repo.repository,
-        { rules: batch },
-        dryRun,
-      );
+      const response = await target.add(batch, dryRun);
       added.push(...response.successful);
       failed.push(...response.failed);
     }
   } catch (err) {
-    if (isConfigurationFileConflict(err)) {
-      throw new Error(`${sanitizeText(repo.repository)} has a Codacy configuration file. ${CONFIGURATION_FILE_NOTICE}`);
-    }
-    throw err;
+    throw target.explain(err);
   }
   return { added, failed };
 }
 
 // `AlreadyExists` ignores tools, so compare them with the stored rule.
-async function checkExisting(repo: Repo, failed: FailedIgnoreRule[], tools: string[]): Promise<Refusal[]> {
+async function checkExisting(target: RuleTarget, failed: FailedIgnoreRule[], tools: string[]): Promise<Refusal[]> {
   if (!failed.some((f) => f.error === "AlreadyExists")) return failed;
   let stored: IgnoreRule[];
   try {
-    stored = (
-      await fetchIgnoreRules(repo.provider, repo.organization, repo.repository, {
-        sources: ["user", "autoconfig"],
-        scope: "repository",
-      })
-    ).rules;
+    stored = (await target.listOwn()).rules;
   } catch {
     return failed;
   }
@@ -345,17 +339,23 @@ async function checkExisting(repo: Repo, failed: FailedIgnoreRule[], tools: stri
   });
 }
 
-function refusalMessage(r: Refusal, names: Map<string, string>): string {
+function refusalMessage(r: Refusal, names: Map<string, string>, target: RuleTarget): string {
   if (!r.existing || r.existing.id === undefined) return r.message;
   const id = r.existing.id;
   if (r.covered) return `Already on Codacy as rule ${id}.`;
   return (
     `Rule ${id} already ignores this path for ${toolsCell(r.existing.tools, names)}. ` +
-    `Change its tools with 'codacy ignore-rule ${id} --tools <tools>' or '--all-tools'.`
+    `Change its tools with 'codacy ignore-rule ${target.args} ${id}${target.flag} --tools <tools>' or '--all-tools'.`
   );
 }
 
-function printAddResult(added: IgnoreRule[], refusals: Refusal[], names: Map<string, string>, dryRun: boolean): void {
+function printAddResult(
+  added: IgnoreRule[],
+  refusals: Refusal[],
+  names: Map<string, string>,
+  dryRun: boolean,
+  target: RuleTarget,
+): void {
   const count = added.length;
   const summary = `${count} ignore ${pluralize("rule", count)} ${dryRun ? "would be added" : "added"}.`;
   console.log(`\n${!dryRun && count > 0 ? `${ansis.green("✓")} ` : ""}${summary}`);
@@ -369,22 +369,23 @@ function printAddResult(added: IgnoreRule[], refusals: Refusal[], names: Map<str
   const onCodacy = refusals.filter((r) => r.covered);
   if (onCodacy.length > 0) {
     console.log(`\n${onCodacy.length} already on Codacy:`);
-    printRefusals(onCodacy, names);
+    printRefusals(onCodacy, names, target);
   }
   const notAdded = refusals.filter((r) => !r.covered);
   if (notAdded.length > 0) {
     const n = notAdded.length;
     const verb = dryRun ? "wouldn't be" : n === 1 ? "wasn't" : "weren't";
     console.log(`\n${n} ignore ${pluralize("rule", n)} ${verb} added:`);
-    printRefusals(notAdded, names);
+    printRefusals(notAdded, names, target);
   }
   if (dryRun) console.log(ansis.dim("\nDry run — nothing was added. Drop --dry-run to apply."));
+  else if (count > 0 && target.appliesNote) console.log(ansis.dim(`\n${target.appliesNote}`));
 }
 
-function printRefusals(refusals: Refusal[], names: Map<string, string>): void {
+function printRefusals(refusals: Refusal[], names: Map<string, string>, target: RuleTarget): void {
   const table = createTable({ head: ["Path", "Type", "Reason"] });
   for (const r of refusals) {
-    table.push([sanitizeText(r.path), r.type, sanitizeText(refusalMessage(r, names))]);
+    table.push([sanitizeText(r.path), r.type, sanitizeText(refusalMessage(r, names, target))]);
   }
   console.log(table.toString());
 }
@@ -416,20 +417,15 @@ function planDelete(rules: IgnoreRule[], tools: string[] | undefined): DeletePla
 
 type Report = (deleted: IgnoreRule[], changed: IgnoreRule[], extra?: Record<string, unknown>) => void;
 
-async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options, json: boolean): Promise<void> {
+async function deleteRules(target: RuleTarget, filters: IgnoreRuleFilters, opts: Options, json: boolean): Promise<void> {
   const dryRun = Boolean(opts.dryRun);
   const spinner = json ? undefined : ora("Fetching ignore rules...").start();
   const [listing, names] = await Promise.all([
-    // Defaults and organization rules can't be deleted from a repository.
-    fetchIgnoreRules(repo.provider, repo.organization, repo.repository, {
-      ...filters,
-      sources: filters.sources ?? ["user", "autoconfig"],
-      scope: "repository",
-    }),
-    fetchRuleToolNames(repo.provider, repo.organization, repo.repository),
+    target.listOwn(filters),
+    target.toolNames(),
   ]).finally(() => spinner?.stop());
   const plan = planDelete(listing.rules, filters.tools);
-  const name = sanitizeText(repo.repository);
+  const { name } = target;
   const report: Report = (deleted, changed, extra = {}) =>
     printJson({
       dryRun,
@@ -440,7 +436,7 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
     });
   const planned = plan.changes.map((c) => ({ ...c.rule, tools: c.tools }));
 
-  if (!json) printDeletePlan(plan, names, name, dryRun);
+  if (!json) printDeletePlan(plan, names, target, dryRun);
   if (plan.deletes.length + plan.changes.length === 0 || dryRun) {
     if (json) report(dryRun ? plan.deletes : [], dryRun ? planned : []);
     else if (dryRun) console.log(ansis.dim("\nDry run — nothing was changed. Drop --dry-run to apply."));
@@ -448,16 +444,20 @@ async function deleteRules(repo: Repo, filters: IgnoreRuleFilters, opts: Options
   }
 
   const confirmed =
-    opts.skipConfirmation || (await confirmAction(`${describePlan(plan, names)} in ${name}? This cannot be undone.`));
+    opts.skipConfirmation || (await confirmAction(`${describePlan(plan, names)} in ${name}?${target.impact} This cannot be undone.`));
   if (!confirmed) {
     if (json) report([], [], { aborted: true });
     else console.log(ansis.dim(`Aborted — nothing was changed. ${ABORT_HINT}`));
     return;
   }
 
-  const done = await applyPlan(repo, plan, json, report);
-  if (json) report(done.deleted, done.changed);
-  else console.log(`${ansis.green("✓")} ${describePlan(plan, names, true)} in ${name}.`);
+  const done = await applyPlan(target, plan, json, report);
+  if (json) {
+    report(done.deleted, done.changed);
+    return;
+  }
+  console.log(`${ansis.green("✓")} ${describePlan(plan, names, true)} in ${name}.`);
+  if (target.appliesNote) console.log(ansis.dim(target.appliesNote));
 }
 
 function describePlan(plan: DeletePlan, names: Map<string, string>, past = false): string {
@@ -472,7 +472,8 @@ function describePlan(plan: DeletePlan, names: Map<string, string>, past = false
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function printDeletePlan(plan: DeletePlan, names: Map<string, string>, name: string, dryRun: boolean): void {
+function printDeletePlan(plan: DeletePlan, names: Map<string, string>, target: RuleTarget, dryRun: boolean): void {
+  const { name } = target;
   const { deletes, changes, allTools } = plan;
   if (deletes.length + changes.length === 0) {
     console.log(ansis.dim(`\nNo stored ignore rules match, so nothing was changed in ${name}.`));
@@ -480,7 +481,7 @@ function printDeletePlan(plan: DeletePlan, names: Map<string, string>, name: str
   if (deletes.length > 0) {
     const n = deletes.length;
     console.log(`\n${dryRun ? "Would delete" : "Deleting"} ${ansis.bold(String(n))} ignore ${pluralize("rule", n)} from ${name}:\n`);
-    console.log(rulesTable(deletes, names));
+    console.log(rulesTable(deletes, names, target.organizationMode));
   }
   if (changes.length > 0) {
     const n = changes.length;
@@ -497,14 +498,14 @@ function printDeletePlan(plan: DeletePlan, names: Map<string, string>, name: str
     const ids = allTools.map((r) => r.id).join(", ");
     console.log(
       ansis.dim(`\n${n} ${pluralize("rule", n)} for every tool left alone (${ids}). `) +
-        ansis.dim("To narrow one, run 'codacy ignore-rule <id> --tools <tools>'."),
+        ansis.dim(`To narrow one, run 'codacy ignore-rule ${target.args} <id>${target.flag} --tools <tools>'.`),
     );
   }
 }
 
 // Sequential, so on failure it reports what already changed before rethrowing.
 async function applyPlan(
-  repo: Repo,
+  target: RuleTarget,
   plan: DeletePlan,
   json: boolean,
   report: Report,
@@ -514,20 +515,11 @@ async function applyPlan(
   const progress = json ? undefined : ora("Updating ignore rules...").start();
   try {
     for (const batch of chunk(plan.deletes, MAX_RULES_PER_REQUEST)) {
-      await RepositoryService.deleteRepositoryIgnoreRules(repo.provider, repo.organization, repo.repository, {
-        ids: batch.map((r) => r.id as number),
-      });
+      await target.delete(batch.map((r) => r.id as number));
       deleted.push(...batch);
     }
     for (const c of plan.changes) {
-      const response = await RepositoryService.updateRepositoryIgnoreRule(
-        repo.provider,
-        repo.organization,
-        repo.repository,
-        c.rule.id as number,
-        { tools: c.tools },
-      );
-      changed.push(response.data);
+      changed.push(await target.update(c.rule.id as number, { tools: c.tools }));
     }
   } catch (err) {
     progress?.stop();
@@ -535,10 +527,7 @@ async function applyPlan(
     else if (deleted.length + changed.length > 0) {
       console.log(`Deleted ${deleted.length} and changed ${changed.length} ignore rules before the error.`);
     }
-    if (isConfigurationFileConflict(err)) {
-      throw new Error(`${sanitizeText(repo.repository)} has a Codacy configuration file. ${CONFIGURATION_FILE_NOTICE}`);
-    }
-    throw err;
+    throw target.explain(err);
   }
   progress?.stop();
   return { deleted, changed };
