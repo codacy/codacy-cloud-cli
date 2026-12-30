@@ -1,5 +1,13 @@
 # @codacy/codacy-cloud-cli
 
+## 1.20.0
+
+### Minor Changes
+
+- [#94](https://github.com/codacy/codacy-cloud-cli/pull/94) [`41f4f42`](https://github.com/codacy/codacy-cloud-cli/commit/41f4f42ab4ef98fadf0437bd839108acdf2e5c92) Thanks [@gino-codacy](https://github.com/gino-codacy)! - `ignore-rules` and `ignore-rule` manage the ignore rules of an organization with `--organization-rules` (`-O`): list, add, change the tools or reason, and delete, with `--dry-run` on add and on `ignore-rules --delete`. The rules apply to every repository of the organization. It needs an account token.
+
+- [#93](https://github.com/codacy/codacy-cloud-cli/pull/93) [`d49d8ca`](https://github.com/codacy/codacy-cloud-cli/commit/d49d8cadd18b85ddb11ca415e31b185611902e90) Thanks [@gino-codacy](https://github.com/gino-codacy)! - `ignore-rules` shows whether each rule is set on the repository or on the organization, with a Scope column, a `scope` field in the JSON and a `--scope` filter. `--add` says when an organization rule already ignores the path. `tools --import` no longer treats organization rules as the repository's own: it adds a path when the organization rule for it doesn't cover every tool, and names the organization when it does.
+
 ## 1.19.1
 
 ### Patch Changes
